@@ -1,0 +1,986 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>QuantStream Gateway — Live Mission Control</title>
+<style>
+  :root {
+    --bg: #080c14;
+    --panel: #0f1623;
+    --panel-2: #141d2e;
+    --border: #22304a;
+    --text: #e2e8f0;
+    --muted: #8b9bb8;
+    --cyan: #38bdf8;
+    --cyan-soft: rgba(56, 189, 248, 0.14);
+    --green: #34d399;
+    --green-soft: rgba(52, 211, 153, 0.14);
+    --amber: #fbbf24;
+    --amber-soft: rgba(251, 191, 36, 0.15);
+    --red: #f87171;
+    --red-soft: rgba(248, 113, 113, 0.14);
+    --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+    --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
+  }
+
+  * { box-sizing: border-box; }
+
+  body {
+    margin: 0;
+    background:
+      radial-gradient(circle at 15% 0%, rgba(56, 189, 248, 0.08), transparent 36%),
+      radial-gradient(circle at 85% 0%, rgba(251, 191, 36, 0.06), transparent 34%),
+      var(--bg);
+    color: var(--text);
+    font-family: var(--sans);
+    min-height: 100vh;
+    line-height: 1.45;
+  }
+
+  .shell {
+    max-width: 1220px;
+    margin: 0 auto;
+    padding: 20px 20px 36px;
+  }
+
+  /* Header / Status Bar */
+  .topbar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 14px;
+    padding-bottom: 16px;
+    border-bottom: 1px solid var(--border);
+  }
+
+  .brand {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+  }
+
+  .logo {
+    width: 36px;
+    height: 36px;
+    border-radius: 10px;
+    display: grid;
+    place-items: center;
+    background: linear-gradient(135deg, rgba(56,189,248,0.22), rgba(52,211,153,0.18));
+    border: 1px solid rgba(56,189,248,0.45);
+    color: var(--cyan);
+    font-family: var(--mono);
+    font-weight: 700;
+    font-size: 14px;
+    letter-spacing: -0.04em;
+  }
+
+  .brand h1 {
+    margin: 0;
+    font-size: 18px;
+    font-weight: 700;
+    letter-spacing: -0.01em;
+  }
+
+  .brand .sub {
+    color: var(--muted);
+    font-size: 12px;
+  }
+
+  .badges {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 10px;
+  }
+
+  .badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    padding: 7px 12px;
+    border-radius: 999px;
+    background: var(--panel);
+    border: 1px solid var(--border);
+    font-size: 12px;
+    color: var(--muted);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .badge strong {
+    color: var(--text);
+    font-family: var(--mono);
+    font-size: 13px;
+  }
+
+  .dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: var(--red);
+    box-shadow: 0 0 0 0 rgba(248,113,113,0.6);
+  }
+
+  .dot.on {
+    background: var(--green);
+    box-shadow: 0 0 10px rgba(52, 211, 153, 0.75);
+  }
+
+  .dot.warn {
+    background: var(--amber);
+    box-shadow: 0 0 10px rgba(251, 191, 36, 0.6);
+  }
+
+  /* Pipeline Diagram */
+  .pipeline-card {
+    margin-top: 16px;
+    padding: 16px 18px;
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 14px;
+  }
+
+  .pipeline-label {
+    font-size: 11px;
+    text-transform: uppercase;
+    letter-spacing: 0.08em;
+    color: var(--muted);
+    margin-bottom: 12px;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+  }
+
+  .pipeline {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+
+  .node {
+    flex: 1 1 130px;
+    min-width: 120px;
+    padding: 10px 12px;
+    border-radius: 10px;
+    background: var(--panel-2);
+    border: 1px solid var(--border);
+    text-align: center;
+    transition: border-color 0.25s ease, box-shadow 0.25s ease, transform 0.2s ease;
+  }
+
+  .node .n-title {
+    font-family: var(--mono);
+    font-size: 12px;
+    font-weight: 700;
+    color: var(--text);
+  }
+
+  .node .n-sub {
+    font-size: 11px;
+    color: var(--muted);
+    margin-top: 2px;
+  }
+
+  .node.pipe1 { border-color: rgba(56, 189, 248, 0.35); }
+  .node.pipe2 { border-color: rgba(251, 191, 36, 0.35); }
+
+  .node.pulse-cyan {
+    border-color: var(--cyan);
+    box-shadow: 0 0 18px rgba(56, 189, 248, 0.28);
+  }
+
+  .node.pulse-amber {
+    border-color: var(--amber);
+    box-shadow: 0 0 18px rgba(251, 191, 36, 0.32);
+  }
+
+  .node.ws-on {
+    border-color: rgba(52, 211, 153, 0.65);
+  }
+
+  .arrow {
+    color: var(--muted);
+    font-family: var(--mono);
+    font-size: 15px;
+    user-select: none;
+  }
+
+  .pipe-divider {
+    width: 1px;
+    height: 36px;
+    background: linear-gradient(to bottom, transparent, var(--border), transparent);
+    margin: 0 4px;
+  }
+
+  /* Grid & Panels */
+  .grid {
+    margin-top: 16px;
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 16px;
+  }
+
+  .panel {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 14px;
+    padding: 18px;
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+  }
+
+  .panel.full {
+    grid-column: 1 / -1;
+  }
+
+  .panel-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 8px;
+    margin-bottom: 12px;
+  }
+
+  .panel-title {
+    margin: 0;
+    font-size: 15px;
+    font-weight: 650;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .tag {
+    font-family: var(--mono);
+    font-size: 11px;
+    padding: 2px 8px;
+    border-radius: 6px;
+    border: 1px solid transparent;
+  }
+
+  .tag.cyan { background: var(--cyan-soft); color: var(--cyan); border-color: rgba(56,189,248,0.3); }
+  .tag.green { background: var(--green-soft); color: var(--green); border-color: rgba(52,211,153,0.3); }
+  .tag.amber { background: var(--amber-soft); color: var(--amber); border-color: rgba(251,191,36,0.3); }
+  .tag.red { background: var(--red-soft); color: var(--red); border-color: rgba(248,113,113,0.3); }
+
+  .muted { color: var(--muted); font-size: 12px; }
+
+  /* Hint Banner */
+  .hint {
+    margin-top: 12px;
+    padding: 10px 12px;
+    border-radius: 10px;
+    background: rgba(56, 189, 248, 0.08);
+    border: 1px dashed rgba(56, 189, 248, 0.35);
+    font-size: 12.5px;
+    color: #bae6fd;
+  }
+
+  .hint.error {
+    background: var(--red-soft);
+    border-color: rgba(248, 113, 113, 0.45);
+    color: #fecaca;
+  }
+
+  .hint code {
+    font-family: var(--mono);
+    background: rgba(8, 12, 20, 0.65);
+    padding: 2px 6px;
+    border-radius: 5px;
+    color: var(--text);
+  }
+
+  /* Table */
+  .table-wrap {
+    overflow-x: auto;
+    border: 1px solid var(--border);
+    border-radius: 10px;
+  }
+
+  table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 13px;
+    font-variant-numeric: tabular-nums;
+  }
+
+  th, td {
+    text-align: left;
+    padding: 10px 12px;
+    border-bottom: 1px solid rgba(34, 48, 74, 0.7);
+    white-space: nowrap;
+  }
+
+  th {
+    background: var(--panel-2);
+    color: var(--muted);
+    font-size: 11px;
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+    font-weight: 600;
+  }
+
+  tr:last-child td { border-bottom: none; }
+
+  td.mono { font-family: var(--mono); font-size: 12px; }
+  td.sym { font-family: var(--mono); font-weight: 700; color: var(--cyan); }
+  td.price { font-family: var(--mono); color: var(--green); }
+
+  tr.fresh td {
+    animation: rowFlash 1.1s ease-out;
+  }
+
+  @keyframes rowFlash {
+    0% { background: rgba(56, 189, 248, 0.22); }
+    100% { background: transparent; }
+  }
+
+  /* Controls */
+  .row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    align-items: center;
+  }
+
+  button {
+    font-family: var(--sans);
+    font-size: 13px;
+    font-weight: 600;
+    padding: 8px 14px;
+    border-radius: 8px;
+    border: 1px solid var(--border);
+    background: var(--panel-2);
+    color: var(--text);
+    cursor: pointer;
+    transition: background 0.15s ease, border-color 0.15s ease, transform 0.08s ease;
+  }
+
+  button:hover:not(:disabled) { border-color: #3c5480; background: #1a253b; }
+  button:active:not(:disabled) { transform: translateY(1px); }
+  button:disabled { opacity: 0.45; cursor: not-allowed; }
+
+  button.primary {
+    background: linear-gradient(135deg, #0ea5e9, #0284c7);
+    border-color: rgba(56, 189, 248, 0.6);
+    color: #fff;
+  }
+  button.primary:hover:not(:disabled) { background: linear-gradient(135deg, #38bdf8, #0ea5e9); }
+
+  button.alert-btn {
+    width: 100%;
+    padding: 12px 16px;
+    font-size: 14px;
+    background: linear-gradient(135deg, #d97706, #b45309);
+    border-color: rgba(251, 191, 36, 0.6);
+    color: #fff;
+    box-shadow: 0 6px 20px rgba(217, 119, 6, 0.2);
+  }
+  button.alert-btn:hover:not(:disabled) {
+    background: linear-gradient(135deg, #f59e0b, #d97706);
+  }
+
+  button.connect-btn {
+    background: rgba(52, 211, 153, 0.14);
+    border-color: rgba(52, 211, 153, 0.45);
+    color: var(--green);
+  }
+  button.disconnect-btn {
+    background: rgba(248, 113, 113, 0.12);
+    border-color: rgba(248, 113, 113, 0.4);
+    color: var(--red);
+  }
+
+  input[type="text"] {
+    flex: 1 1 180px;
+    min-width: 0;
+    padding: 8px 12px;
+    border-radius: 8px;
+    border: 1px solid var(--border);
+    background: var(--bg);
+    color: var(--text);
+    font-family: var(--mono);
+    font-size: 13px;
+    outline: none;
+  }
+  input[type="text"]:focus { border-color: var(--cyan); }
+
+  /* Feeds */
+  .feed {
+    margin-top: 12px;
+    flex: 1 1 auto;
+    height: 220px;
+    overflow-y: auto;
+    padding: 10px;
+    border-radius: 10px;
+    border: 1px solid var(--border);
+    background: var(--bg);
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .empty {
+    color: var(--muted);
+    font-size: 12px;
+    margin: auto;
+    text-align: center;
+    padding: 16px;
+  }
+
+  .echo-item {
+    padding: 8px 10px;
+    border-radius: 8px;
+    background: var(--panel-2);
+    border-left: 3px solid var(--cyan);
+    font-size: 12.5px;
+  }
+
+  .echo-item.sent {
+    border-left-color: #64748b;
+  }
+
+  .echo-item.recv {
+    border-left-color: var(--green);
+    animation: slideIn 0.25s ease-out;
+  }
+
+  .alert-item {
+    padding: 10px 12px;
+    border-radius: 9px;
+    background: rgba(251, 191, 36, 0.08);
+    border: 1px solid rgba(251, 191, 36, 0.35);
+    font-size: 12.5px;
+    animation: alertPop 0.9s ease-out;
+  }
+
+  @keyframes slideIn {
+    from { opacity: 0; transform: translateY(-4px); }
+    to { opacity: 1; transform: translateY(0); }
+  }
+
+  @keyframes alertPop {
+    0% { background: rgba(251, 191, 36, 0.32); transform: scale(0.99); }
+    100% { background: rgba(251, 191, 36, 0.08); transform: scale(1); }
+  }
+
+  .item-meta {
+    display: flex;
+    justify-content: space-between;
+    gap: 8px;
+    font-size: 11px;
+    color: var(--muted);
+    margin-bottom: 4px;
+    font-family: var(--mono);
+  }
+
+  .item-body {
+    font-family: var(--mono);
+    word-break: break-word;
+    color: var(--text);
+  }
+
+  .cmd-box {
+    margin-top: 10px;
+    padding: 8px 10px;
+    border-radius: 8px;
+    background: var(--bg);
+    border: 1px solid var(--border);
+    font-family: var(--mono);
+    font-size: 11px;
+    color: var(--muted);
+    overflow-x: auto;
+    white-space: nowrap;
+  }
+
+  .cmd-box span { color: var(--amber); }
+
+  .status-line {
+    margin-top: 8px;
+    font-size: 12px;
+    min-height: 18px;
+    color: var(--muted);
+  }
+
+  @media (max-width: 860px) {
+    .grid { grid-template-columns: 1fr; }
+    .pipe-divider { display: none; }
+    .arrow { font-size: 12px; }
+  }
+</style>
+</head>
+<body>
+<div class="shell">
+
+  <!-- Top Status Bar -->
+  <header class="topbar">
+    <div class="brand">
+      <div class="logo">QS</div>
+      <div>
+        <h1>QuantStream Gateway</h1>
+        <div class="sub">Phase 1 Live Mission Control — raw TCP, Redis Streams, RFC 6455 frames &amp; Pub/Sub fan-out</div>
+      </div>
+    </div>
+    <div class="badges">
+      <div class="badge" id="wsBadge">
+        <span class="dot" id="wsDot"></span>
+        <span>WebSocket</span>
+        <strong id="wsState">Disconnected</strong>
+      </div>
+      <div class="badge">
+        <span>Active Clients</span>
+        <strong id="activeClients">0</strong>
+      </div>
+      <div class="badge">
+        <span>Total Ticks</span>
+        <strong id="streamLength">0</strong>
+      </div>
+      <div class="badge" id="redisBadge">
+        <span class="dot warn" id="redisDot"></span>
+        <span>Redis</span>
+        <strong id="redisState">Checking</strong>
+      </div>
+    </div>
+  </header>
+
+  <!-- Live Pipeline Diagram -->
+  <section class="pipeline-card" aria-label="Live data pipeline">
+    <div class="pipeline-label">
+      <span>Live Architecture Flow</span>
+      <span id="lastPoll" style="font-family: var(--mono);">Polling /stats every 1s</span>
+    </div>
+    <div class="pipeline">
+      <div class="node pipe1" id="nodeSim">
+        <div class="n-title">simulator.js</div>
+        <div class="n-sub">NDJSON producer</div>
+      </div>
+      <span class="arrow">→</span>
+      <div class="node pipe1" id="nodeTcpIn">
+        <div class="n-title">TCP :8081</div>
+        <div class="n-sub">Line buffer + XADD</div>
+      </div>
+      <span class="arrow">→</span>
+      <div class="node pipe1" id="nodeStream">
+        <div class="n-title">Redis Stream</div>
+        <div class="n-sub">market:ticks</div>
+      </div>
+      <div class="pipe-divider" aria-hidden="true"></div>
+      <div class="node pipe2" id="nodePubSub">
+        <div class="n-title">Redis Pub/Sub</div>
+        <div class="n-sub">alerts:triggered</div>
+      </div>
+      <span class="arrow">→</span>
+      <div class="node pipe2" id="nodeTcpOut">
+        <div class="n-title">TCP :8080</div>
+        <div class="n-sub">Dedicated subscriber</div>
+      </div>
+      <span class="arrow">→</span>
+      <div class="node" id="nodeClients">
+        <div class="n-title">WebSocket Clients</div>
+        <div class="n-sub"><span id="nodeClientCount">0</span> connected</div>
+      </div>
+    </div>
+  </section>
+
+  <!-- Main Grid -->
+  <main class="grid">
+
+    <!-- Panel 1: Pipe 1 Live Tick Ingestion -->
+    <section class="panel full">
+      <div class="panel-head">
+        <h2 class="panel-title">
+          Pipe 1 — Live Tick Ingestion
+          <span class="tag cyan">market:ticks</span>
+        </h2>
+        <span class="muted">Latest 5 stream entries via <code>XREVRANGE market:ticks + - COUNT 5</code></span>
+      </div>
+
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Symbol</th>
+              <th>Price</th>
+              <th>Volume</th>
+              <th>Timestamp</th>
+              <th>Redis Stream ID</th>
+            </tr>
+          </thead>
+          <tbody id="ticksBody">
+            <tr>
+              <td colspan="5" class="muted" style="text-align:center; padding: 20px;">Waiting for tick data from <code>/stats</code>…</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="hint" id="tickHint" hidden></div>
+    </section>
+
+    <!-- Panel 2: Pipe 2 WebSocket Frame Tester -->
+    <section class="panel">
+      <div class="panel-head">
+        <h2 class="panel-title">
+          Pipe 2 — WebSocket Frame Tester
+          <span class="tag green">frames.js</span>
+        </h2>
+        <span class="muted" id="wsUrlLabel" style="font-family: var(--mono);">ws://localhost:8080/stream</span>
+      </div>
+
+      <div class="row" style="margin-bottom: 10px;">
+        <button class="connect-btn" id="connectBtn">Connect</button>
+        <button class="disconnect-btn" id="disconnectBtn" disabled>Disconnect</button>
+        <span class="muted">RFC 6455 manual framing &amp; XOR unmasking</span>
+      </div>
+
+      <form class="row" id="echoForm">
+        <input type="text" id="echoInput" placeholder="Type a message to echo…" autocomplete="off" />
+        <button type="submit" class="primary" id="sendBtn" disabled>Send</button>
+      </form>
+
+      <div class="feed" id="echoFeed">
+        <div class="empty">Send a text message above. Replies are labeled <strong>Echoed via hand-written RFC 6455 frames.js</strong>.</div>
+      </div>
+    </section>
+
+    <!-- Panel 3: Live Alert Fan-Out -->
+    <section class="panel">
+      <div class="panel-head">
+        <h2 class="panel-title">
+          Live Alert Fan-Out
+          <span class="tag amber">alerts:triggered</span>
+        </h2>
+        <span class="muted">Open 2 tabs side-by-side to see broadcast</span>
+      </div>
+
+      <button class="alert-btn" id="triggerAlertBtn">Trigger Test Alert (Redis PUBLISH)</button>
+      <div class="status-line" id="triggerStatus"></div>
+
+      <div class="cmd-box" title="Equivalent redis-cli command">
+        $ <span>redis-cli</span> PUBLISH alerts:triggered '{"symbol":"NVDA","price":142.50,"type":"VOLUME_SPIKE","message":"Test alert from dashboard"}'
+      </div>
+
+      <div class="feed" id="alertFeed">
+        <div class="empty">Incoming Redis Pub/Sub messages pushed over WebSocket appear here in real time.</div>
+      </div>
+    </section>
+
+  </main>
+</div>
+
+<script>
+(() => {
+  const wsProtocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
+  const wsUrl = `${wsProtocol}//${location.host || 'localhost:8080'}/stream`;
+
+  const el = (id) => document.getElementById(id);
+
+  el('wsUrlLabel').textContent = wsUrl;
+
+  let socket = null;
+  let lastStreamLength = null;
+  let staticPolls = 0;
+  let lastTopTickId = null;
+  const pendingEchoes = [];
+
+  function formatTime(ts) {
+    const d = new Date(Number(ts));
+    if (Number.isNaN(d.getTime())) return String(ts);
+    return d.toLocaleTimeString([], { hour12: false, hour: '2-digit', minute: '2-digit', second: '2-digit' })
+      + '.' + String(d.getMilliseconds()).padStart(3, '0');
+  }
+
+  function flash(nodeId, cls, ms = 650) {
+    const node = el(nodeId);
+    node.classList.remove(cls);
+    void node.offsetWidth;
+    node.classList.add(cls);
+    setTimeout(() => node.classList.remove(cls), ms);
+  }
+
+  function clearEmpty(feed) {
+    const empty = feed.querySelector('.empty');
+    if (empty) empty.remove();
+  }
+
+  function appendEcho(kind, text) {
+    const feed = el('echoFeed');
+    clearEmpty(feed);
+
+    const card = document.createElement('div');
+    card.className = `echo-item ${kind}`;
+
+    const meta = document.createElement('div');
+    meta.className = 'item-meta';
+
+    const label = document.createElement('span');
+    label.textContent = kind === 'recv'
+      ? 'Echoed via hand-written RFC 6455 frames.js'
+      : 'Sent masked client frame (opcode 0x1)';
+    const time = document.createElement('span');
+    time.textContent = formatTime(Date.now());
+    meta.append(label, time);
+
+    const body = document.createElement('div');
+    body.className = 'item-body';
+    body.textContent = text;
+
+    card.append(meta, body);
+    feed.prepend(card);
+
+    while (feed.children.length > 40) feed.lastElementChild.remove();
+  }
+
+  function appendAlert(rawMessage) {
+    const feed = el('alertFeed');
+    clearEmpty(feed);
+
+    let parsed = null;
+    try {
+      const candidate = JSON.parse(rawMessage);
+      if (candidate && typeof candidate === 'object') parsed = candidate;
+    } catch (_) {
+      parsed = null;
+    }
+
+    const card = document.createElement('div');
+    card.className = 'alert-item';
+
+    const meta = document.createElement('div');
+    meta.className = 'item-meta';
+    const left = document.createElement('span');
+    left.textContent = parsed && parsed.type ? `${parsed.type} · ${parsed.symbol || ''}` : 'ALERT RECEIVED';
+    left.style.color = '#fbbf24';
+    left.style.fontWeight = '700';
+
+    const right = document.createElement('span');
+    right.textContent = formatTime((parsed && parsed.ts) || Date.now());
+    meta.append(left, right);
+
+    const body = document.createElement('div');
+    body.className = 'item-body';
+    if (parsed && parsed.message) {
+      const priceText = parsed.price !== undefined ? ` @ $${Number(parsed.price).toFixed(2)}` : '';
+      body.textContent = `${parsed.symbol || ''}${priceText} — ${parsed.message}`;
+    } else {
+      body.textContent = rawMessage;
+    }
+
+    card.append(meta, body);
+    feed.prepend(card);
+
+    while (feed.children.length > 50) feed.lastElementChild.remove();
+
+    flash('nodePubSub', 'pulse-amber');
+    flash('nodeTcpOut', 'pulse-amber');
+    flash('nodeClients', 'pulse-amber');
+  }
+
+  function setWsUi(connected) {
+    el('wsState').textContent = connected ? 'Connected' : 'Disconnected';
+    el('wsDot').classList.toggle('on', connected);
+    el('nodeClients').classList.toggle('ws-on', connected);
+    el('connectBtn').disabled = connected;
+    el('disconnectBtn').disabled = !connected;
+    el('sendBtn').disabled = !connected;
+  }
+
+  function connectWs() {
+    if (socket && (socket.readyState === WebSocket.OPEN || socket.readyState === WebSocket.CONNECTING)) {
+      return;
+    }
+    const ws = new WebSocket(wsUrl);
+    socket = ws;
+
+    ws.addEventListener('open', () => {
+      if (socket !== ws) return;
+      setWsUi(true);
+      pollStats();
+    });
+
+    ws.addEventListener('message', (event) => {
+      const data = typeof event.data === 'string' ? event.data : String(event.data);
+      const idx = pendingEchoes.indexOf(data);
+      if (idx !== -1) {
+        pendingEchoes.splice(idx, 1);
+        appendEcho('recv', data);
+      } else {
+        appendAlert(data);
+      }
+    });
+
+    ws.addEventListener('close', () => {
+      if (socket === ws) socket = null;
+      setWsUi(false);
+      pollStats();
+    });
+
+    ws.addEventListener('error', () => {
+      setWsUi(false);
+    });
+  }
+
+  function disconnectWs() {
+    if (socket) {
+      socket.close(1000, 'Dashboard disconnect');
+    }
+  }
+
+  el('connectBtn').addEventListener('click', connectWs);
+  el('disconnectBtn').addEventListener('click', disconnectWs);
+
+  el('echoForm').addEventListener('submit', (e) => {
+    e.preventDefault();
+    const input = el('echoInput');
+    const text = input.value.trim();
+    if (!text || !socket || socket.readyState !== WebSocket.OPEN) return;
+    pendingEchoes.push(text);
+    socket.send(text);
+    appendEcho('sent', text);
+    input.value = '';
+    input.focus();
+  });
+
+  el('triggerAlertBtn').addEventListener('click', async () => {
+    const btn = el('triggerAlertBtn');
+    const status = el('triggerStatus');
+    btn.disabled = true;
+    status.textContent = 'Publishing alert to Redis channel alerts:triggered…';
+    status.style.color = '#8b9bb8';
+    try {
+      const res = await fetch('/trigger-test-alert');
+      const data = await res.json();
+      if (res.ok && data.published) {
+        status.textContent = `Published at ${formatTime(Date.now())} — watch all open tabs receive it via WebSocket.`;
+        status.style.color = '#34d399';
+      } else {
+        status.textContent = 'Redis is unreachable. Start Redis (docker compose up -d or redis-server) and try again.';
+        status.style.color = '#f87171';
+      }
+    } catch (err) {
+      status.textContent = 'Failed to call /trigger-test-alert.';
+      status.style.color = '#f87171';
+    } finally {
+      btn.disabled = false;
+    }
+  });
+
+  function renderTicks(ticks, streamLength, redisError) {
+    const tbody = el('ticksBody');
+    const hint = el('tickHint');
+    tbody.innerHTML = '';
+
+    if (redisError) {
+      const tr = document.createElement('tr');
+      const td = document.createElement('td');
+      td.colSpan = 5;
+      td.className = 'muted';
+      td.style.textAlign = 'center';
+      td.style.padding = '18px';
+      td.textContent = 'Redis is currently unreachable.';
+      tr.appendChild(td);
+      tbody.appendChild(tr);
+
+      hint.hidden = false;
+      hint.className = 'hint error';
+      hint.innerHTML = 'Start Redis with <code>docker compose up -d</code> (or <code>redis-server</code>) to inspect <code>market:ticks</code>.';
+      return;
+    }
+
+    if (!ticks || ticks.length === 0) {
+      const tr = document.createElement('tr');
+      const td = document.createElement('td');
+      td.colSpan = 5;
+      td.className = 'muted';
+      td.style.textAlign = 'center';
+      td.style.padding = '18px';
+      td.textContent = 'Stream market:ticks is empty.';
+      tr.appendChild(td);
+      tbody.appendChild(tr);
+    } else {
+      const isNewTop = lastTopTickId !== null && ticks[0].id !== lastTopTickId;
+      ticks.forEach((tick, i) => {
+        const tr = document.createElement('tr');
+        if (isNewTop && i === 0) tr.className = 'fresh';
+
+        const tdSym = document.createElement('td');
+        tdSym.className = 'sym';
+        tdSym.textContent = tick.symbol;
+
+        const tdPrice = document.createElement('td');
+        tdPrice.className = 'price';
+        tdPrice.textContent = `$${Number(tick.price).toFixed(2)}`;
+
+        const tdVol = document.createElement('td');
+        tdVol.className = 'mono';
+        tdVol.textContent = Number(tick.volume).toLocaleString();
+
+        const tdTs = document.createElement('td');
+        tdTs.className = 'mono';
+        tdTs.textContent = `${formatTime(tick.ts)} (${tick.ts})`;
+
+        const tdId = document.createElement('td');
+        tdId.className = 'mono muted';
+        tdId.textContent = tick.id;
+
+        tr.append(tdSym, tdPrice, tdVol, tdTs, tdId);
+        tbody.appendChild(tr);
+      });
+      lastTopTickId = ticks[0].id;
+    }
+
+    if (streamLength === 0 || staticPolls >= 2) {
+      hint.hidden = false;
+      hint.className = 'hint';
+      hint.innerHTML = 'Run <code>node simulator.js</code> in a terminal to start streaming live ticks.';
+    } else {
+      hint.hidden = true;
+    }
+  }
+
+  async function pollStats() {
+    try {
+      const res = await fetch('/stats', { cache: 'no-store' });
+      const data = await res.json();
+
+      el('activeClients').textContent = data.activeClients;
+      el('nodeClientCount').textContent = data.activeClients;
+      el('streamLength').textContent = Number(data.streamLength || 0).toLocaleString();
+
+      if (data.redisError) {
+        el('redisState').textContent = 'Unreachable';
+        el('redisDot').className = 'dot';
+      } else {
+        el('redisState').textContent = 'Connected';
+        el('redisDot').className = 'dot on';
+      }
+
+      if (lastStreamLength !== null && data.streamLength > lastStreamLength) {
+        staticPolls = 0;
+        flash('nodeSim', 'pulse-cyan');
+        flash('nodeTcpIn', 'pulse-cyan');
+        flash('nodeStream', 'pulse-cyan');
+      } else if (lastStreamLength !== null) {
+        staticPolls += 1;
+      }
+      lastStreamLength = data.streamLength;
+
+      renderTicks(data.latestTicks, data.streamLength, Boolean(data.redisError));
+      el('lastPoll').textContent = `Updated ${formatTime(Date.now())}`;
+    } catch (_) {
+      el('redisState').textContent = 'Offline';
+      el('redisDot').className = 'dot';
+    }
+  }
+
+  pollStats();
+  setInterval(pollStats, 1000);
+  connectWs();
+})();
+</script>
+</body>
+</html>

@@ -1,5 +1,7 @@
 const net = require('net');
 const crypto = require('crypto');
+const fs = require('fs');
+const path = require('path');
 const Redis = require('ioredis');
 const {
     OPCODE_TEXT,
@@ -14,8 +16,81 @@ const {
 const REDIS_URL = process.env.REDIS_URL || 'redis://localhost:6379';
 const GATEWAY_PORT = Number(process.env.GATEWAY_PORT) || 8080;
 const TICK_PORT = Number(process.env.TICK_PORT) || 8081;
+const DASHBOARD_PATH = path.join(__dirname, 'dashboard.html');
 
 const clients = new Set();
+let commandRedis = null;
+
+function sendHttp(socket, statusLine, contentType, body) {
+    if (socket.destroyed || !socket.writable) return;
+    const buf = Buffer.isBuffer(body) ? body : Buffer.from(body, 'utf8');
+    const headers = [
+        `HTTP/1.1 ${statusLine}`,
+        `Content-Type: ${contentType}`,
+        `Content-Length: ${buf.length}`,
+        'Connection: close',
+    ].join('\r\n');
+    socket.write(headers + '\r\n\r\n');
+    socket.end(buf);
+}
+
+function sendJson(socket, statusCode, payload) {
+    const statusText = statusCode === 200 ? 'OK' : 'Service Unavailable';
+    sendHttp(socket, `${statusCode} ${statusText}`, 'application/json; charset=utf-8', JSON.stringify(payload));
+}
+
+async function handleStats(socket, redis) {
+    // Skip offline-queued commands when Redis is down so /stats responds immediately.
+    if (!redis || redis.status !== 'ready') {
+        sendJson(socket, 200, { activeClients: clients.size, streamLength: 0, latestTicks: [], redisError: true });
+        return;
+    }
+
+    try {
+        const [streamLength, rawEntries] = await Promise.all([
+            redis.xlen('market:ticks'),
+            redis.xrevrange('market:ticks', '+', '-', 'COUNT', 5),
+        ]);
+        const latestTicks = rawEntries.map(([id, fields]) => {
+            const entry = { id };
+            for (let i = 0; i < fields.length; i += 2) {
+                entry[fields[i]] = fields[i + 1];
+            }
+            return {
+                id: entry.id,
+                symbol: entry.symbol,
+                price: Number(entry.price),
+                volume: Number(entry.volume),
+                ts: Number(entry.ts),
+            };
+        });
+        sendJson(socket, 200, { activeClients: clients.size, streamLength, latestTicks });
+    } catch (err) {
+        sendJson(socket, 200, { activeClients: clients.size, streamLength: 0, latestTicks: [], redisError: true });
+    }
+}
+
+async function handleTriggerTestAlert(socket, redis) {
+    if (!redis || redis.status !== 'ready') {
+        sendJson(socket, 503, { published: false, redisError: true });
+        return;
+    }
+
+    const alert = {
+        symbol: 'NVDA',
+        price: 142.50,
+        type: 'VOLUME_SPIKE',
+        message: 'Test alert from dashboard',
+        ts: Date.now(),
+    };
+
+    try {
+        await redis.publish('alerts:triggered', JSON.stringify(alert));
+        sendJson(socket, 200, { published: true });
+    } catch (err) {
+        sendJson(socket, 503, { published: false, redisError: true });
+    }
+}
 
 function broadcast(message, sockets = clients) {
     // Encode the WebSocket frame once per alert instead of once per connected client.
@@ -112,16 +187,34 @@ const server = net.createServer((socket) => {
         }
 
         const requestString = data.toString();
-        console.log('--- RAW INCOMING REQUEST ---');
-        console.log(requestString);
+        const { method, path: rawPath, headers } = parseRequest(requestString);
+        const routePath = (rawPath || '').split('?')[0];
 
-        const { method, path, headers } = parseRequest(requestString);
+        if (routePath !== '/stats') {
+            console.log('--- RAW INCOMING REQUEST ---');
+            console.log(requestString);
+        }
 
-        if (method === 'GET' && path === '/health') {
+        if (method === 'GET' && routePath === '/') {
+            fs.readFile(DASHBOARD_PATH, (err, html) => {
+                if (err) {
+                    sendHttp(socket, '500 Internal Server Error', 'text/plain', 'Failed to load dashboard.html');
+                    return;
+                }
+                sendHttp(socket, '200 OK', 'text/html; charset=utf-8', html);
+            });
+
+        } else if (method === 'GET' && routePath === '/stats') {
+            handleStats(socket, commandRedis);
+
+        } else if (method === 'GET' && routePath === '/trigger-test-alert') {
+            handleTriggerTestAlert(socket, commandRedis);
+
+        } else if (method === 'GET' && routePath === '/health') {
             socket.write('HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n\r\nStatus: Healthy');
             socket.end();
 
-        } else if (method === 'GET' && path === '/stream') {
+        } else if (method === 'GET' && routePath === '/stream') {
             const key = headers['sec-websocket-key'];
             const wantsUpgrade = (headers['upgrade'] || '').toLowerCase() === 'websocket';
 
@@ -236,6 +329,7 @@ function createTickServer(redis) {
 
 if (require.main === module) {
     const redis = new Redis(REDIS_URL);
+    commandRedis = redis;
     // Dedicated connection: once subscribed, Redis forbids running non-pubsub commands like XADD.
     const subscriber = new Redis(REDIS_URL);
 
