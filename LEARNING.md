@@ -48,3 +48,44 @@ Raw bytes on the wire (11 bytes total):
 ### 5. Known limitations & production next steps
 - **Known limitations**: Fragmented frames (`FIN = 0` and continuation opcode `0x0`), WebSocket extensions (`RSV1–RSV3`, e.g. `permessage-deflate`), binary frames (`0x2`), and maximum payload size enforcement are ignored/not implemented.
 - **In production**: Enforce a max frame/message size to prevent memory exhaustion DoS, validate UTF-8 strictly on text frames, implement heartbeat timeouts (ping/pong) to reap half-open connections, validate `Upgrade` / `Connection` header tokens properly (comma-separated lists), and handle fragmentation and backpressure (`socket.write` return value + `'drain'`).
+
+## Checkpoint 2: Redis + Tick Ingestion
+
+### 1. What was built
+We added `docker-compose.yml` with a single `redis:7` service exposing port `6379`.
+In `server.js`, a second `net.createServer` on `TICK_PORT` (default `8081`) reads newline-delimited JSON ticks and writes each valid tick to the Redis Stream `market:ticks` using one reused `ioredis` connection (`REDIS_URL` defaults to `redis://localhost:6379`).
+We used `MAXLEN ~ 50000 *` with flat fields (`symbol`, `price`, `volume`, `ts`) instead of a single JSON blob.
+We added `simulator.js` to emit random-walk ticks for `AAPL`, `NVDA`, `MSFT`, and `TSLA` every `100ms` with occasional volume spikes and automatic reconnect.
+
+### 2. Step-by-step walkthrough: NDJSON line buffering
+TCP can split a JSON line across two `'data'` events or deliver three lines in one chunk.
+
+1. Chunk 1 arrives: `'{"symbol":"AAPL","pr'`
+   - `lineBuffer` becomes `'{"symbol":"AAPL","pr'`.
+   - `lineBuffer.split('\n')` returns `['{"symbol":"AAPL","pr']`.
+   - `lines.pop()` leaves `lineBuffer = '{"symbol":"AAPL","pr'` and `lines = []`, so nothing is parsed yet.
+2. Chunk 2 arrives: `'ice":189.42,"volume":1200,"ts":1}\n\n{"symbol":"NV'`
+   - `lineBuffer` becomes `'{"symbol":"AAPL","price":189.42,"volume":1200,"ts":1}\n\n{"symbol":"NV'`.
+   - `split('\n')` returns 3 elements: the complete AAPL tick, an empty string `''`, and the partial NVDA tail.
+   - `lines.pop()` puts `'{"symbol":"NV'` back into `lineBuffer` for chunk 3.
+   - The loop parses the AAPL tick, calls `redis.xadd(...)`, and skips the blank line with `if (!trimmed) continue;`.
+3. Invalid JSON lines hit `try/catch`, log a warning, and `continue` so one bad producer line never drops the connection or crashes the server.
+
+### 3. What breaks if I remove or change X?
+1. **What if I skip `lineBuffer` and just call `JSON.parse(chunk)` on every `'data'` event?**
+   Whenever TCP splits a tick mid-line or joins two ticks together, `JSON.parse` throws a `SyntaxError` and valid ticks are silently lost.
+2. **What if I remove `MAXLEN ~ 50000` from `XADD`?**
+   Redis keeps every tick in RAM forever until it hits the memory limit and starts failing writes (or gets OOM-killed). The `~` lets Redis trim whole internal radix-tree nodes cheaply instead of doing exact per-tick trimming.
+3. **What if I omit `.catch(...)` on `redis.xadd(...)` or `redis.on('error', ...)`?**
+   A temporary Redis disconnect turns into an unhandled rejection or unhandled `'error'` event, which crashes the entire Node.js gateway process.
+
+### 4. Interview questions & model answers
+1. **Why store ticks in a Redis Stream (`XADD`) with flat fields instead of Pub/Sub or a single JSON blob?**
+   Pub/Sub is fire-and-forget: if a consumer is down or slow, ticks are gone. A Redis Stream persists an ordered log with IDs and supports consumer groups and replay. Flat fields let Redis consumers read individual fields without deserializing a JSON blob every time.
+2. **Why does the simulator use a random walk instead of `Math.random() * 500`?**
+   Real prices move relative to their previous price (small percentage steps), not wildly between unrelated numbers. A random walk produces realistic time-series data where downstream alerting logic (like moving averages or percent-change spikes) actually behaves meaningfully.
+
+### 5. Known limitations & production next steps
+- **Known limitations**: No backpressure/queue limit when Redis is down (in-flight `xadd` promises pile up), no max line length cap on `lineBuffer` (a client sending endless bytes without `\n` can grow memory), no authentication/TLS on `TICK_PORT`, and `simulator.js` reconnects with a fixed `1s` delay instead of backoff.
+- **In production**: Add a max line length check, exponential backoff with jitter on reconnect, authenticate producers, batch writes with Redis pipelines under high tick rates, and export metrics for dropped/invalid ticks and Redis latency.
+

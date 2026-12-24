@@ -1,5 +1,6 @@
 const net = require('net');
 const crypto = require('crypto');
+const Redis = require('ioredis');
 const {
     OPCODE_TEXT,
     OPCODE_CLOSE,
@@ -10,7 +11,9 @@ const {
     encodeClose,
 } = require('./frames');
 
+const REDIS_URL = process.env.REDIS_URL || 'redis://localhost:6379';
 const GATEWAY_PORT = Number(process.env.GATEWAY_PORT) || 8080;
+const TICK_PORT = Number(process.env.TICK_PORT) || 8081;
 
 // Fixed value from RFC 6455 section 1.3 (same for every WebSocket server)
 const WS_GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11';
@@ -135,10 +138,84 @@ const server = net.createServer((socket) => {
     });
 });
 
-if (require.main === module) {
-    server.listen(GATEWAY_PORT, () => {
-        console.log(`QuantStream TCP Gateway listening on port ${GATEWAY_PORT}...`);
+function isValidTick(value) {
+    return (
+        value !== null &&
+        typeof value === 'object' &&
+        typeof value.symbol === 'string' &&
+        value.symbol.length > 0 &&
+        typeof value.price === 'number' &&
+        Number.isFinite(value.price) &&
+        typeof value.volume === 'number' &&
+        Number.isFinite(value.volume) &&
+        typeof value.ts === 'number' &&
+        Number.isFinite(value.ts)
+    );
+}
+
+function createTickServer(redis) {
+    return net.createServer((socket) => {
+        let lineBuffer = '';
+
+        socket.on('data', (chunk) => {
+            lineBuffer += chunk.toString('utf8');
+            const lines = lineBuffer.split('\n');
+            // Keep the incomplete tail for the next 'data' event (empty string if chunk ended with '\n').
+            lineBuffer = lines.pop();
+
+            for (const line of lines) {
+                const trimmed = line.trim();
+                if (!trimmed) continue;
+
+                let tick;
+                try {
+                    tick = JSON.parse(trimmed);
+                } catch (err) {
+                    console.warn('Skipping invalid tick JSON:', trimmed);
+                    continue;
+                }
+
+                if (!isValidTick(tick)) {
+                    console.warn('Skipping malformed tick object:', trimmed);
+                    continue;
+                }
+
+                // Store flat fields in the stream so consumers can read fields without JSON-parsing.
+                redis.xadd(
+                    'market:ticks',
+                    'MAXLEN', '~', '50000',
+                    '*',
+                    'symbol', tick.symbol,
+                    'price', String(tick.price),
+                    'volume', String(tick.volume),
+                    'ts', String(tick.ts)
+                ).catch((err) => {
+                    console.warn('Failed to write tick to Redis:', err.message);
+                });
+            }
+        });
+
+        socket.on('error', (err) => {
+            console.log('Tick socket error:', err.code || err.message);
+        });
     });
 }
 
-module.exports = { parseRequest, makeAcceptKey };
+if (require.main === module) {
+    const redis = new Redis(REDIS_URL);
+    redis.on('error', (err) => {
+        console.warn('Redis connection error:', err.message);
+    });
+
+    const tickServer = createTickServer(redis);
+
+    server.listen(GATEWAY_PORT, () => {
+        console.log(`QuantStream TCP Gateway listening on port ${GATEWAY_PORT}...`);
+    });
+
+    tickServer.listen(TICK_PORT, () => {
+        console.log(`QuantStream tick ingestion listening on port ${TICK_PORT}...`);
+    });
+}
+
+module.exports = { parseRequest, makeAcceptKey, isValidTick, createTickServer };
