@@ -89,3 +89,39 @@ TCP can split a JSON line across two `'data'` events or deliver three lines in o
 - **Known limitations**: No backpressure/queue limit when Redis is down (in-flight `xadd` promises pile up), no max line length cap on `lineBuffer` (a client sending endless bytes without `\n` can grow memory), no authentication/TLS on `TICK_PORT`, and `simulator.js` reconnects with a fixed `1s` delay instead of backoff.
 - **In production**: Add a max line length check, exponential backoff with jitter on reconnect, authenticate producers, batch writes with Redis pipelines under high tick rates, and export metrics for dropped/invalid ticks and Redis latency.
 
+## Checkpoint 3: Alert Fan-Out
+
+### 1. What was built
+We added a `clients` `Set` in `server.js` that tracks every upgraded WebSocket socket.
+Sockets are added only after the `101 Switching Protocols` handshake succeeds and removed on `close`, `end`, and `error`.
+We opened a second, dedicated `ioredis` connection in subscriber mode for `SUBSCRIBE alerts:triggered`, keeping the first connection free for `XADD`.
+Whenever a Redis alert arrives, `broadcast()` encodes the message once as a text frame and sends it to every healthy socket in the `Set`, isolating write failures so one broken client never blocks the rest.
+
+### 2. Step-by-step walkthrough: single alert fan-out
+1. An alert engine runs `PUBLISH alerts:triggered '{"test":1}'` in Redis.
+2. Redis pushes `'message'` to our dedicated `subscriber` connection (`redis` connection keeps accepting `XADD` commands untouched).
+3. `broadcast('{"test":1}', clients)` calls `encodeTextFrame('{"test":1}')` **once**, producing a single unmasked server frame Buffer.
+4. For each socket in `clients`:
+   - If `socket.destroyed || !socket.writable`, delete it from `clients` and `continue` (no write attempt).
+   - Call `socket.write(frame)` inside `try/catch`; if a synchronous error occurs, log it and remove that socket without interrupting the loop.
+5. Note on `Set`: `clients.delete(socket)` is `O(1)` and safe to call from `error`, `end`, and `close` (deleting a missing item is a no-op). It also avoids duplicates even if somehow called twice.
+
+### 3. What breaks if I remove or change X?
+1. **What if I forget to remove closed sockets from the `Set`?**
+   Every disconnected client stays referenced forever (memory leak), and every future broadcast wastes CPU attempting to write to dead sockets (risking errors and unbounded slowdowns over time).
+2. **What if I reuse the same `ioredis` connection for both `XADD` and `SUBSCRIBE`?**
+   In Redis RESP protocol, once a connection runs `SUBSCRIBE`, it enters Pub/Sub mode and Redis rejects normal commands like `XADD` with an error (`Connection in subscriber mode, only subscriber commands may be used`).
+3. **What if I remove `try/catch` around `socket.write(frame)`?**
+   A single socket error during fan-out aborts the `for` loop immediately, starving every client listed after it in the `Set` (and potentially crashing the process).
+
+### 4. Interview questions & model answers
+1. **Why use a `Set` instead of an `Array` for connected sockets?**
+   Adding, checking membership, and removing a socket on disconnect are all `O(1)` with a `Set`, versus `O(n)` scanning/splicing in an `Array`. Under thousands of reconnects per minute, that avoids unnecessary linear work and duplicate entries.
+2. **Why encode the WebSocket frame outside the broadcast loop?**
+   Every client receives the exact same unmasked server bytes. Encoding once turns `N` buffer allocations and length-header computations into `1`, cutting GC pressure and CPU time during high-fan-out alert bursts.
+
+### 5. Known limitations & production next steps
+- **Known limitations**: Pub/Sub is fire-and-forget (clients disconnected during an alert miss it), slow consumers are not detected (their outbound kernel/Node write buffer can grow without bound), there is no per-symbol subscription filtering (every client receives every alert), and fan-out is single-process only.
+- **In production**: Check `socket.write()`'s boolean return value and track slow clients (disconnect or drop stale alerts past a queue threshold), add topic/symbol subscriptions, keep a small recent-alerts buffer/stream for reconnect replay, and horizontally scale gateway instances (each instance subscribes to Redis Pub/Sub or a fan-out bus).
+
+

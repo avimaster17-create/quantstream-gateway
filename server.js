@@ -15,6 +15,26 @@ const REDIS_URL = process.env.REDIS_URL || 'redis://localhost:6379';
 const GATEWAY_PORT = Number(process.env.GATEWAY_PORT) || 8080;
 const TICK_PORT = Number(process.env.TICK_PORT) || 8081;
 
+const clients = new Set();
+
+function broadcast(message, sockets = clients) {
+    // Encode the WebSocket frame once per alert instead of once per connected client.
+    const frame = encodeTextFrame(message);
+    for (const socket of sockets) {
+        if (socket.destroyed || !socket.writable) {
+            sockets.delete(socket);
+            continue;
+        }
+        try {
+            socket.write(frame);
+        } catch (err) {
+            console.log('Broadcast write failed:', err.code || err.message);
+            sockets.delete(socket);
+        }
+    }
+    console.log(`Broadcast alert to ${sockets.size} client(s)`);
+}
+
 // Fixed value from RFC 6455 section 1.3 (same for every WebSocket server)
 const WS_GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11';
 
@@ -120,7 +140,8 @@ const server = net.createServer((socket) => {
 
             socket.write(response);
             upgraded = true;                  // from now on, 'data' means frames
-            console.log('WebSocket handshake complete');
+            clients.add(socket);
+            console.log(`WebSocket handshake complete (active clients: ${clients.size})`);
             // NOTE: no socket.end() here, the connection stays open
 
         } else {
@@ -129,12 +150,24 @@ const server = net.createServer((socket) => {
         }
     });
 
+    const removeClient = () => {
+        if (clients.delete(socket)) {
+            console.log(`Removed client (active clients: ${clients.size})`);
+        }
+    };
+
     socket.on('error', (err) => {
+        removeClient();
         console.log('Socket error:', err.code);   // prevents a crash on connection reset
     });
 
     socket.on('end', () => {
+        removeClient();
         console.log('Client disconnected.');
+    });
+
+    socket.on('close', () => {
+        removeClient();
     });
 });
 
@@ -203,8 +236,28 @@ function createTickServer(redis) {
 
 if (require.main === module) {
     const redis = new Redis(REDIS_URL);
+    // Dedicated connection: once subscribed, Redis forbids running non-pubsub commands like XADD.
+    const subscriber = new Redis(REDIS_URL);
+
     redis.on('error', (err) => {
         console.warn('Redis connection error:', err.message);
+    });
+    subscriber.on('error', (err) => {
+        console.warn('Redis subscriber error:', err.message);
+    });
+
+    subscriber.subscribe('alerts:triggered', (err) => {
+        if (err) {
+            console.error('Failed to subscribe to alerts:triggered:', err.message);
+            return;
+        }
+        console.log('Subscribed to Redis channel: alerts:triggered');
+    });
+
+    subscriber.on('message', (channel, message) => {
+        if (channel === 'alerts:triggered') {
+            broadcast(message, clients);
+        }
     });
 
     const tickServer = createTickServer(redis);
@@ -218,4 +271,4 @@ if (require.main === module) {
     });
 }
 
-module.exports = { parseRequest, makeAcceptKey, isValidTick, createTickServer };
+module.exports = { parseRequest, makeAcceptKey, isValidTick, createTickServer, broadcast, clients };
