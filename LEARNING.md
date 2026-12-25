@@ -607,6 +607,37 @@ It reports all 7 layered metrics overall and per category, clearly labeling `fak
 - **No confidence intervals**: Small category counts should be read as directional signals rather than statistically tight bounds.
 - **4 tick scenarios**: Complex edge thresholds not hit by the 4 sequences in `scenarios.jsonl` can slip past behavioral equality (combine with semantic match!).
 
+## Checkpoint 5C: Evaluating the Evaluator & Anomaly Sweep
+
+### 1. What was built
+We added `evals/test_mutations.py`, which injects `7` intentionally broken providers (wrong threshold, wrong operator, dropped condition, extra field, always-reject, always-accept, nondeterministic) plus a `--max-calls` budget test, proving every metric catches real defects.
+We added `evals/anomaly_eval.py`, a deterministic seeded (`seed=42`) sweep over `window` (`50, 100, 150`) and `z` threshold (`3.0–6.0`) using the **real** `brain/anomaly_worker.py` functions.
+It reports `TP`, `FP`, `FN`, precision, recall, false-alert rate, and detection delay without any API cost.
+
+### 2. Worked numeric example: precision & recall from `8 TP, 2 FP, 4 FN`
+- **Precision** = `TP / (TP + FP) = 8 / (8 + 2) = 8 / 10 = 80.0%` ("of the alerts we fired, how many were real outliers?").
+- **Recall** = `TP / (TP + FN) = 8 / (8 + 4) = 8 / 12 = 66.7%` ("of the real outliers, how many did we catch?").
+- Lowering the threshold catches more outliers (recall ↑) at the cost of more noise alerts (precision ↓); raising the threshold does the opposite.
+
+### 3. What breaks if I remove or change X?
+1. **What if you ship an eval harness without mutation testing it?**
+   An eval you haven't tested can silently lie — e.g., a bug that always returned `match = True` would let broken prompts pass CI with 100% green scores.
+2. **What if you pick `z_threshold = 3.0` purely to maximize recall?**
+   Under Gaussian noise, `P(|Z| > 3) ≈ 0.27%`, which at `10,000 ticks/s` fires **27 false alerts per second**!
+3. **What if you trust synthetic Gaussian evaluation directly in production?**
+   Real market returns have fat tails ("kurtosis") and intraday bursts (market open, earnings), so a threshold tuned only on Gaussian noise will flood users during live trading.
+
+### 4. Interview questions & model answers
+1. **What is mutation testing applied to an evaluation harness?**
+   You deliberately break the system under test in known ways (flip an operator, shift a threshold, accept an injection) and assert that the eval's metrics drop. If a broken provider still scores high, your eval is defective.
+2. **Why trade recall for precision in real-time trading alerts?**
+   Alert fatigue kills trust fast — if 80% of phone notifications are false alarms, traders mute the channel and miss the real crash.
+
+### 5. Known limitations
+- **Synthetic Gaussian noise**: Does not model fat tails, bid-ask bounce, halts, or correlated cross-symbol shocks.
+- **Small mutation sample**: `test_mutations.py` uses an `8`-case representative subset to stay sub-second in CI.
+
+
 
 
 
