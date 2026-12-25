@@ -19,6 +19,8 @@ const REDIS_URL = process.env.REDIS_URL || 'redis://localhost:6379';
 const GATEWAY_PORT = Number(process.env.GATEWAY_PORT) || 8080;
 const TICK_PORT = Number(process.env.TICK_PORT) || 8081;
 const DASHBOARD_PATH = path.join(__dirname, 'dashboard.html');
+const EVAL_REPORT_PATH = path.join(__dirname, 'evals', 'latest_report.json');
+const MAX_EVAL_REPORT_BYTES = 200 * 1024;
 
 // Hardening limits (override via env for load testing).
 const MAX_CONNECTIONS = Number(process.env.MAX_CONNECTIONS) || 1000;
@@ -72,6 +74,27 @@ function sendHttp(socket, statusLine, contentType, body, extraHeaders = []) {
     ].join('\r\n');
     socket.write(headers + '\r\n\r\n');
     socket.end(buf);
+}
+
+function sendEvalReport(socket, corsHeaders = [], reportPath = EVAL_REPORT_PATH) {
+    // Fixed file path only: never build a filesystem path from the request URL.
+    fs.stat(reportPath, (statErr, stats) => {
+        if (statErr || !stats.isFile()) {
+            sendHttp(socket, '404 Not Found', 'application/json; charset=utf-8', JSON.stringify({ error: 'Eval report not generated yet' }), corsHeaders);
+            return;
+        }
+        if (stats.size > MAX_EVAL_REPORT_BYTES) {
+            sendHttp(socket, '413 Payload Too Large', 'application/json; charset=utf-8', JSON.stringify({ error: 'Eval report exceeds 200 KB cap' }), corsHeaders);
+            return;
+        }
+        fs.readFile(reportPath, (readErr, data) => {
+            if (readErr) {
+                sendHttp(socket, '404 Not Found', 'application/json; charset=utf-8', JSON.stringify({ error: 'Eval report unreadable' }), corsHeaders);
+                return;
+            }
+            sendHttp(socket, '200 OK', 'application/json; charset=utf-8', data, corsHeaders);
+        });
+    });
 }
 
 function sendJson(socket, statusCode, payload, extraHeaders = []) {
@@ -329,6 +352,9 @@ const server = net.createServer((socket) => {
 
         } else if (method === 'GET' && routePath === '/metrics') {
             sendJson(socket, 200, getMetricsSnapshot(), corsHeaders);
+
+        } else if (method === 'GET' && routePath === '/eval-report') {
+            sendEvalReport(socket, corsHeaders);
 
         } else if (method === 'GET' && routePath === '/trigger-test-alert') {
             handleTriggerTestAlert(socket, commandRedis, corsHeaders);
@@ -606,6 +632,7 @@ module.exports = {
     broadcast,
     getCorsHeaders,
     getMetricsSnapshot,
+    sendEvalReport,
     clients,
     gatewayMetrics,
     server,

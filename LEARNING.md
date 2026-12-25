@@ -699,6 +699,31 @@ We documented hosted-DB limits, cold starts, and the "no load tests against free
 - **No connection-string secret rotation**: Rotating `DATABASE_URL` requires restarting the Engine container.
 - **No read-replica routing**: All queries (batch inserts + periodic retention prune) use the single primary pool.
 
+## Checkpoint 6A: `dataset.json`, `GET /eval-report` & Dataset Tab
+
+### 1. What was built
+We added `evals/dataset.json` (`40` cases across simple, percentage, compound, negation, group, ambiguous, unsupported field, unknown symbol, injection, and oversized-nesting attacks) with per-case synthetic tick sequences and `expected_fires` computed via the real `engine/evaluator.js`.
+We updated `evals/REVIEW.md` listing every case with its deterministic `dev`/`test` split (`27`/`13`).
+We added secured `GET /eval-report` in `server.js` serving one fixed path (`evals/latest_report.json`, `200 KB` cap, `404` if missing, `413` if oversized) with path-safety tests in `test/eval-endpoints.test.js`.
+We added a `Dataset` tab to `dashboard.html` rendering all untrusted prompts strictly via `textContent` (never `innerHTML`).
+
+### 2. Worked example: why `GET /eval-report` never builds a path from the URL
+Suppose a malicious user requests `GET /eval-report/../package.json` or `GET /eval-report?file=../../.env`.
+Because `server.js` matches exact string `routePath === '/eval-report'` and reads only the hardcoded constant `EVAL_REPORT_PATH`, **no** request input ever touches `fs.readFile` — path traversal returns `404 Not Found` automatically.
+
+### 3. What breaks if I remove or change X?
+1. **What if `dashboard.html` rendered `c.english` with `innerHTML`?**
+   Our dataset intentionally includes strings like `</user_rule>` and HTML/script payloads — rendering them with `innerHTML` creates an instant XSS vulnerability inside your own dashboard!
+2. **What if `expected_fires` were typed by hand instead of computed by `engine/evaluator.js`?**
+   A single mental-math error (forgetting the first tick is `null` for `price_change_pct`) poisons the golden dataset.
+3. **What if `GET /eval-report` had no `200 KB` size cap?**
+   An accidentally huge report file would stall the Gateway event loop and hurt WebSocket latency.
+
+### 4. Known limitations
+- **`evals/latest_report.json` not generated yet** (built in Checkpoint 6B `evals/run_eval.py`).
+- **40 cases is intentionally compact** for easy human review and low free-tier Gemini API usage.
+
+
 
 
 

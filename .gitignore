@@ -10,3 +10,5 @@ __pycache__/
 evals/cache/
 evals/results/*
 !evals/results/.gitkeep
+evals/latest_report.json
+evals/mutation_report.json
