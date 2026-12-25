@@ -573,6 +573,41 @@ Because the split depends **only** on `id` (never row order or `random()`), addi
 - **Unreviewed initial labels**: Every row starts with `"reviewed": false`; you should inspect and approve `evals/REVIEW.md`.
 - **Non-English expectation**: `i18-01`–`i18-03` assume English-only rejection; flip them if multilingual support becomes a requirement.
 
+## Checkpoint 5B: Layered Metrics & Eval Runner
+
+### 1. What was built
+We added `evals/canonical.py` for AST canonicalization (sorting `all`/`any` children, expanding & sorting symbols, normalizing `300` vs `300.0`).
+We added `evals/eval_bridge.js`, a tiny Node subprocess that executes both expected and compiled rules through the **real** `engine/evaluator.js` on `evals/scenarios.jsonl` tick sequences.
+We added `evals/cache.py` (disk cache keyed by provider, model, prompt hash, and input, capped at `20 MB`) and `evals/run.py` with hard `--max-calls`, `--max-input-tokens`, `--budget-usd`, and `--dry-run` guards.
+It reports all 7 layered metrics overall and per category, clearly labeling `fake` runs `"PIPELINE TEST, NOT MODEL QUALITY"`.
+
+### 2. Worked example: two different ASTs canonicalizing to the same form
+- Rule A: `{"symbols": ["TSLA", "AAPL"], "when": {"all": [{"field": "price_change_pct", "op": "<", "value": 0}, {"field": "volume_change_pct", "op": ">", "value": 300}]}}`
+- Rule B: `{"symbols": ["AAPL", "TSLA"], "when": {"all": [{"field": "volume_change_pct", "op": ">", "value": 300.0}, {"field": "price_change_pct", "op": "<", "value": 0.0}]}}`
+- After `canonicalize_rule()`: both become:
+  `{"symbols":["AAPL","TSLA"],"when":{"all":[{"field":"price_change_pct","op":"<","value":0.0},{"field":"volume_change_pct","op":">","value":300.0}]}}`
+- Meanwhile, `{"not": {"field": "price", "op": ">", "value": 150}}` and `{"field": "price", "op": "<=", "value": 150}` do **not** match semantically, yet **match behaviorally** when executed on tick scenarios via `eval_bridge.js`!
+
+### 3. What breaks if I remove or change X?
+1. **What if I skip the behavioral check and rely only on semantic AST equality?**
+   Equivalent expressions like `not (price > 150)` vs `price <= 150` get falsely penalized, **and** you never prove the real Node evaluator executes the rule correctly!
+2. **What if I run a real LLM eval with no `--budget-usd` or `--max-calls` cap?**
+   A loop bug or retry storm can burn through hundreds of API calls and real money before you notice.
+3. **What if I re-implement `evaluate()` in Python instead of calling `engine/evaluator.js`?**
+   Any subtle difference between Python and JavaScript (like `null` coercion or floating-point edge cases) silently invalidates the eval.
+
+### 4. Interview questions & model answers
+1. **Why report both first-attempt validity and validity after the repair loop?**
+   Validity after repair measures end-user reliability; first-attempt validity measures how cleanly the prompt + model understand the schema (and how often you pay for extra retry tokens and latency).
+2. **Why measure consistency across `N=3` repeats even at `temperature=0`?**
+   Real hosted LLMs can still exhibit minor non-determinism (floating-point batching, MoE routing, backend updates). Running `N` repeats exposes flakiness hidden by a single lucky run.
+
+### 5. Known limitations
+- **Approximate token counter**: `len(text) // 4` estimates tokens for budget gating without requiring provider-specific tokenizers.
+- **No confidence intervals**: Small category counts should be read as directional signals rather than statistically tight bounds.
+- **4 tick scenarios**: Complex edge thresholds not hit by the 4 sequences in `scenarios.jsonl` can slip past behavioral equality (combine with semantic match!).
+
+
 
 
 
