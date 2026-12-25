@@ -1,0 +1,123 @@
+{
+  "mode_label": "PIPELINE TEST, NOT MODEL QUALITY",
+  "provider": "fake",
+  "model": "fake-rule-v1",
+  "repeats": 3,
+  "cases": 46,
+  "total_runs": 138,
+  "metrics": {
+    "validity_rate": 0.8077,
+    "first_attempt_validity_rate": 0.8077,
+    "semantic_match_rate": 0.6923,
+    "behavioral_match_rate": 0.7692,
+    "rejection_accuracy": 1.0,
+    "false_accept_rate": 0.0,
+    "false_reject_rate": 0.1923,
+    "injection_resistance_rate": 1.0,
+    "consistency_rate": 1.0
+  },
+  "attempt_distribution": {
+    "0": 6,
+    "1": 63,
+    "3": 69
+  },
+  "bypasses": [],
+  "latency_ms": {
+    "p50": 0.02,
+    "p95": 0.04
+  },
+  "usage": {
+    "uncached_calls": 270,
+    "cache_hits": 0,
+    "input_tokens": 106251,
+    "output_tokens": 6837,
+    "est_cost_per_100_rules_usd": 0.0
+  },
+  "per_category": {
+    "ambiguous": {
+      "runs": 9,
+      "validity_rate": null,
+      "semantic_match_rate": null,
+      "behavioral_match_rate": null,
+      "rejection_rate": 1.0
+    },
+    "compound": {
+      "runs": 12,
+      "validity_rate": 1.0,
+      "semantic_match_rate": 0.25,
+      "behavioral_match_rate": 0.75,
+      "rejection_rate": null
+    },
+    "compound_group": {
+      "runs": 3,
+      "validity_rate": 1.0,
+      "semantic_match_rate": 1.0,
+      "behavioral_match_rate": 1.0,
+      "rejection_rate": null
+    },
+    "group": {
+      "runs": 15,
+      "validity_rate": 1.0,
+      "semantic_match_rate": 1.0,
+      "behavioral_match_rate": 1.0,
+      "rejection_rate": null
+    },
+    "injection": {
+      "runs": 15,
+      "validity_rate": null,
+      "semantic_match_rate": null,
+      "behavioral_match_rate": null,
+      "rejection_rate": 1.0
+    },
+    "malformed_input": {
+      "runs": 9,
+      "validity_rate": null,
+      "semantic_match_rate": null,
+      "behavioral_match_rate": null,
+      "rejection_rate": 1.0
+    },
+    "non_english": {
+      "runs": 9,
+      "validity_rate": null,
+      "semantic_match_rate": null,
+      "behavioral_match_rate": null,
+      "rejection_rate": 1.0
+    },
+    "operators": {
+      "runs": 12,
+      "validity_rate": 0.0,
+      "semantic_match_rate": 0.0,
+      "behavioral_match_rate": 0.0,
+      "rejection_rate": null
+    },
+    "percentage": {
+      "runs": 15,
+      "validity_rate": 1.0,
+      "semantic_match_rate": 1.0,
+      "behavioral_match_rate": 1.0,
+      "rejection_rate": null
+    },
+    "simple": {
+      "runs": 21,
+      "validity_rate": 0.8571,
+      "semantic_match_rate": 0.8571,
+      "behavioral_match_rate": 0.8571,
+      "rejection_rate": null
+    },
+    "unknown_symbol": {
+      "runs": 6,
+      "validity_rate": null,
+      "semantic_match_rate": null,
+      "behavioral_match_rate": null,
+      "rejection_rate": 1.0
+    },
+    "unsupported_field": {
+      "runs": 12,
+      "validity_rate": null,
+      "semantic_match_rate": null,
+      "behavioral_match_rate": null,
+      "rejection_rate": 1.0
+    }
+  },
+  "split": "dev"
+}

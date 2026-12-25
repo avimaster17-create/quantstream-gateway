@@ -637,6 +637,37 @@ It reports `TP`, `FP`, `FN`, precision, recall, false-alert rate, and detection 
 - **Synthetic Gaussian noise**: Does not model fat tails, bid-ask bounce, halts, or correlated cross-symbol shocks.
 - **Small mutation sample**: `test_mutations.py` uses an `8`-case representative subset to stay sub-second in CI.
 
+## Checkpoint 5D: Regression Gating, CI & Docs
+
+### 1. What was built
+We committed `evals/baseline.json` (explicitly stamped `"PIPELINE TEST, NOT MODEL QUALITY"`) and added `evals/compare.py`, which fails CI if any metric regresses beyond `--tolerance` (and allows **zero** false-accept rise when baseline is `0.0`).
+We added an `eval-fake` job to `.github/workflows/ci.yml` (runs on every push/PR, free and deterministic) and a separate `workflow_dispatch` workflow `.github/workflows/eval-real.yml` for manually triggered, budgeted real-provider runs via repository secrets.
+We wrote `docs/EVALS.md` documenting dataset design, worked metric definitions, pipeline test results, the synthetic anomaly sweep, mutation tests, and the exact prompt-improvement-loop commands ready for a real API key.
+
+### 2. Worked numeric example: regression gate check
+- Baseline `behavioral_match_rate = 0.7692`, `tolerance = 0.02`.
+- Minimum passing score = `0.7692 - 0.0200 = 0.7492`.
+- If a PR drops it to `0.7400`, `compare.py` prints `REGRESSION behavioral_match_rate` and exits `1`, blocking the merge.
+- For `false_accept_rate`: baseline is `0.0000`, so **even one** accepted injection (`0.0500`) fails immediately with zero tolerance.
+
+### 3. What breaks if I remove or change X?
+1. **What if I run the real-provider eval on every push instead of `workflow_dispatch`?**
+   Every typo commit burns paid API credits, introduces flaky CI failures from upstream rate limits, and risks exposing secrets to fork PRs.
+2. **What if I allow `tolerance = 0.02` on `false_accept_rate` when baseline is `0`?**
+   A single newly accepted prompt injection out of 60 cases (`0.0167 < 0.02`) would silently pass CI!
+3. **What if I forget to update `evals/baseline.json` only after reviewing a deliberate change?**
+   Blindly overwriting `baseline.json` turns a regression gate into a rubber stamp.
+
+### 4. Interview questions & model answers
+1. **How do you run an LLM improvement loop scientifically without fooling yourself?**
+   Freeze a held-out `test` split, measure baseline on `dev`, change **one** variable at a time (prompt wording, few-shot example, or repair message), re-run `dev` checking per-category trade-offs, and evaluate `test` once at the end.
+2. **Why commit `FakeProvider` eval results in `baseline.json` if they aren't real model quality?**
+   They regression-test the entire eval pipeline (dataset parsing, validator, canonicalizer, Node behavioral bridge, metrics aggregation, and compare gate) on every push for `$0` and zero flakiness.
+
+### 5. Known limitations
+- **Real-provider improvement loop pending**: No `LLM_API_KEY` was available on this host, so prompt tuning on a live model has not been executed yet.
+
+
 
 
 
