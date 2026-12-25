@@ -1,14 +1,15 @@
-FROM python:3.12.9-slim-bookworm
+FROM python:3.12-slim AS builder
+WORKDIR /wheels
+COPY brain/requirements.txt ./requirements.txt
+RUN pip install --no-cache-dir --prefix=/install -r requirements.txt
 
+FROM python:3.12-slim
 WORKDIR /app
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1
 
-# Install dependencies before copying app code for better layer caching.
-COPY brain/requirements.txt ./brain/requirements.txt
-RUN pip install --no-cache-dir -r brain/requirements.txt
-
+COPY --from=builder /install /usr/local
 RUN useradd --create-home --shell /bin/sh app
 COPY --chown=app:app brain ./brain
 
