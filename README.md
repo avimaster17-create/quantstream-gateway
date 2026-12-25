@@ -1,14 +1,16 @@
 # QuantStream Gateway
 
-A raw-TCP, real-time market alert gateway, Node.js rule-evaluation engine, and Python FastAPI rule compiler + anomaly detector — kept small, readable, and interview-explainable.
+[![CI](https://github.com/OWNER/quantstream-gateway/actions/workflows/ci.yml/badge.svg)](https://github.com/OWNER/quantstream-gateway/actions/workflows/ci.yml)
+
+A raw-TCP, real-time market alert gateway (`node:net` + hand-written RFC 6455 frames), Node.js rule-evaluation engine, and Python 3.12 FastAPI rule compiler + anomaly detector — built to stay small, readable, measured, and interview-explainable.
 
 ## Architecture
 
 ```mermaid
 flowchart LR
-    USER["English rule request"] -->|"POST /rules"| BRAIN["brain/app.py\nFastAPI (:8000)"]
+    USER["English rule request"] -->|"POST /rules"| BRAIN["brain/app.py\nFastAPI (:8000, internal)"]
     BRAIN -->|"compile + validate"| RULES[("Redis Hash\nrules")]
-    SIM["simulator.js (--spike)"] -->|"NDJSON over TCP :8081"| GW_IN["server.js (tick ingestion)"]
+    SIM["simulator.js (--spike)"] -->|"NDJSON over TCP :8081 (internal)"| GW_IN["server.js (pipeline XADD)"]
     GW_IN -->|"XADD market:ticks"| STREAM[("Redis Stream\nmarket:ticks")]
     RULES -.->|"HGETALL every 2s"| ENG["engine/engine.js\n(group: engine)"]
     STREAM -->|"XREADGROUP / XACK"| ENG
@@ -17,103 +19,66 @@ flowchart LR
     ANOM -->|"type: anomaly"| PUBSUB
     ENG -->|"2. Async batch INSERT"| PG[("PostgreSQL\nalerts")]
     PUBSUB -->|"dedicated subscriber"| GW_OUT["server.js\n(frames.js RFC 6455)"]
-    GW_OUT -->|"WebSocket :8080"| WS["wscat / dashboard.html"]
+    GW_OUT -->|"WebSocket :8080 (public)"| WS["wscat / dashboard.html"]
 ```
 
-## Setup & Run Order
-
-### 1. Infrastructure & dependencies
+## One-Command Start (Docker Compose)
 
 ```bash
-# Start Redis 7 and PostgreSQL 16 (with scripts/init.sql)
-docker compose up -d
-
-# Node dependencies (ioredis, pg)
-npm install
-
-# Python 3.12 virtualenv for Brain (do NOT use system Python 3.9)
-python3.12 -m venv brain/.venv
-brain/.venv/bin/pip install -r brain/requirements.txt
+cp .env.example .env          # set a strong POSTGRES_PASSWORD
+docker compose up -d --build  # core stack (only port 8080 published)
+docker compose --profile demo up -d   # optional: seed rules + simulator --spike
 ```
 
-### 2. Run services (separate terminals)
+For local debugging of Redis/Postgres/Brain/tick port bound to `127.0.0.1`:
 
 ```bash
-# Optional: seed two example rules directly
-node scripts/seed-rules.js
-
-# Gateway (:8080 dashboard + WebSocket /stream, :8081 tick ingestion)
-node server.js
-
-# Node rule engine (consumer group: engine)
-node engine/engine.js
-
-# Python Brain API (:8000) — uses deterministic FakeProvider with no API key
-LLM_PROVIDER=fake brain/.venv/bin/python -m brain.app
-
-# Python anomaly detector (consumer group: anomaly)
-brain/.venv/bin/python -m brain.anomaly_worker
-
-# WebSocket client (or open http://localhost:8080)
-wscat -c ws://localhost:8080/stream
-
-# Tick simulator with periodic 5x volume-spike + price-dip demo
-node simulator.js --spike
+docker compose -f docker-compose.yml -f docker-compose.dev.yml up --build
 ```
 
-See [scripts/demo.md](scripts/demo.md) for the complete curl + Redis + WebSocket walkthrough.
+## Ports Table
 
-### 3. Tests
+| Port | Service | Default Exposure | Purpose |
+|------|---------|------------------|---------|
+| `8080` | `gateway` | **Public** | HTTP dashboard, `/health`, `/stats`, `/metrics`, WebSocket `/stream` |
+| `8081` | `gateway` | Internal only (`127.0.0.1` in dev overlay) | NDJSON tick ingestion TCP server |
+| `8000` | `brain` | Internal only (`127.0.0.1` in dev overlay) | FastAPI English→JSON rule compiler |
+| `6379` | `redis` | Internal only (`127.0.0.1` in dev overlay) | `market:ticks` stream, `rules` hash, `alerts:triggered` pub/sub |
+| `5432` | `postgres` | Internal only (`127.0.0.1` in dev overlay) | Persisted `alerts` table |
+
+## Benchmark Summary
+
+Measured on Apple M5 (10 cores, 16 GB RAM, macOS 26.7.3, native processes over loopback — full commands and methodology in [docs/BENCHMARKS.md](docs/BENCHMARKS.md)):
+
+- **Idle E2E tick-to-alert latency** (3-run median): `p50=1ms`, `p95=2ms`, `p99=2ms`.
+- **Latency knee** (`50,000 ticks/s` target, `48.5k/s` achieved, 3-run median):
+  - Before `redis.pipeline()`: `p50=242ms`, `p95=389ms`, `p99=408ms`
+  - After `redis.pipeline()`: `p50=206ms`, `p95=332ms`, `p99=346ms` (`~15%` lower)
+- **WebSocket fan-out** (`k6`, 100 concurrent clients): `100%` handshake success, `ws_connect_ms p95=1ms`, `0` dropped clients.
+- **Brain `POST /rules/compile`** (`k6`, 20 VUs, `LLM_PROVIDER=fake`): `195.4 req/s`, `p95=2.76ms`, `0%` errors.
+
+*(A real chunk-length bug found at `120k/s` dropped valid multi-line TCP chunks; fixing it reduced `tickLinesInvalid` from `3,053` to `0` across `1.16M` ticks.)*
+
+## Tests
 
 ```bash
-# Node unit + shared rule contract tests
 node --test
-
-# Python unit + compiler + anomaly + shared rule contract tests
 brain/.venv/bin/python -m pytest -v
 ```
 
-### Environment Variables
+## Documentation
 
-| Variable | Default | Purpose |
-|----------|---------|---------|
-| `REDIS_URL` | `redis://localhost:6379` | Redis URL for Gateway, Engine, Brain, Anomaly Worker |
-| `DATABASE_URL` | `postgres://quantstream:quantstream@localhost:5432/quantstream` | PostgreSQL URL for Engine alert persistence |
-| `GATEWAY_PORT` | `8080` | HTTP dashboard + WebSocket `/stream` port |
-| `TICK_PORT` | `8081` | NDJSON tick ingestion TCP port |
-| `ENGINE_GROUP` | `engine` | Redis Stream consumer group for Node Engine |
-| `ENGINE_CONSUMER` | `engine-1` | Consumer name inside `engine` group |
-| `BRAIN_PORT` | `8000` | FastAPI Brain HTTP port |
-| `LLM_PROVIDER` | `fake` | `fake`, `anthropic`, or `gemini` |
-| `LLM_API_KEY` | *(empty)* | API key for `anthropic` / `gemini` (never logged) |
-| `LLM_MODEL` | *(empty)* | Model ID for `anthropic` / `gemini` (never hardcoded) |
-| `ANOMALY_GROUP` | `anomaly` | Redis Stream consumer group for Python Anomaly Worker |
-| `ANOMALY_CONSUMER` | `anomaly-1` | Consumer name inside `anomaly` group |
-| `ANOMALY_Z_THRESHOLD` | `4.0` | Alert threshold for rolling `|z|` score (`N=100`) |
-
-## Example Rule (`docs/rule-schema.md`)
-
-```json
-{
-  "id": "tech-vol-spike",
-  "name": "Tech volume spike with price drop",
-  "symbols": ["AAPL", "NVDA", "MSFT", "TSLA"],
-  "cooldown_ms": 5000,
-  "when": {
-    "all": [
-      { "field": "volume_change_pct", "op": ">", "value": 300 },
-      { "field": "price_change_pct", "op": "<", "value": 0 }
-    ]
-  }
-}
-```
-
-Both `engine/rules.js` and `brain/validator.py` are tested against the shared [fixtures/rules.json](fixtures/rules.json) contract suite.
+- [docs/rule-schema.md](docs/rule-schema.md) — shared rule AST contract (`fixtures/rules.json`)
+- [docs/BENCHMARKS.md](docs/BENCHMARKS.md) — real load-test methodology, results, and optimization loop
+- [docs/DEPLOY.md](docs/DEPLOY.md) — Linux VM + Caddy HTTPS/WSS + Cloudflare Tunnel deploy runbook
+- [scripts/demo.md](scripts/demo.md) — step-by-step Phase 3 demo walkthrough
+- [LEARNING.md](LEARNING.md) — checkpoint-by-checkpoint interview notes & worked examples
 
 ## Design Decisions
 
-- **Raw TCP (`node:net` + `frames.js`) vs Express / `ws`**: Hand-writing the HTTP upgrade handshake and RFC 6455 binary framing makes TCP chunking, XOR unmasking, and control frames transparent.
-- **Redis Streams vs Pub/Sub**: Ticks go into a **Stream** (`market:ticks`) for durability, replay, and backpressure (`MAXLEN ~ 50000`). Alerts go over **Pub/Sub** (`alerts:triggered`) for low-latency WebSocket fan-out.
-- **Two consumer groups on one stream**: `engine` and `anomaly` each keep their own cursor and pending entries list (PEL) on `market:ticks`, so **both** receive every tick independently.
-- **Why the LLM only compiles rules**: LLMs are slow, non-deterministic, and untrusted. Calling an LLM once at rule-creation time keeps the hot tick path fast, deterministic, and completely free of `eval()`.
-- **Validator as the real security boundary**: Delimiters and system prompts help guide the LLM, but strict schema validation (`brain/validator.py` and `engine/rules.js`: allow-lists, exact keys, depth `<= 5`, leaves `<= 20`, server-side symbol universe + group expansion) is what actually enforces safety.
+- **Raw TCP (`node:net` + `frames.js`) vs Express / `ws`**: Hand-written HTTP upgrade and RFC 6455 binary framing make chunking, XOR unmasking, backpressure, and control frames completely transparent.
+- **Redis Streams vs Pub/Sub**: Ticks go into a durable Stream (`market:ticks`, `MAXLEN ~ 50000`) with replay and backpressure; alerts fan out over Pub/Sub (`alerts:triggered`) for low latency.
+- **Two consumer groups on one stream**: `engine` and `anomaly` each track their own cursor/PEL on `market:ticks`, so both receive every tick independently.
+- **Publish first, batch-persist to Postgres off the hot loop**: Live alerts never wait on database I/O; DB inserts batch every `100ms` or `100` rows with retry on outage.
+- **LLM only compiles, validator is the security boundary**: Untrusted LLM output becomes a strictly validated JSON AST (`depth <= 5`, `leaves <= 20`, server-side symbol universe, zero `eval()`).
+- **Least-privilege networking**: Only port `8080` is exposed by default; internal services stay on the private compose network.

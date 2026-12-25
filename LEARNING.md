@@ -508,6 +508,38 @@ Using our `50,000/s` BEFORE run 3 sorted latencies (20 samples):
 - **k6 WS publisher overhead**: The `node -e` timestamp inside the bash publisher loop added ~`10ms` to `alert_delivery_ms`.
 - **Fake LLM only**: Real Anthropic/Gemini latency is orders of magnitude higher than the `1.42ms` FastAPI + validator time measured here.
 
+## Checkpoint 4D: CI & Deploy Readiness
+
+### 1. What was built
+We added `.github/workflows/ci.yml` to run `node --test` (Node 22), `pytest -v` (Python 3.12), `docker compose config --quiet`, and build all three Docker images on every push/PR.
+We added `docs/DEPLOY.md`, a cloud-agnostic runbook covering Docker setup, `ufw` firewall rules (`22`/`80`/`443` only), Caddy automatic HTTPS/WSS, Postgres `pg_dump` backups, a security checklist, and a free laptop demo via Cloudflare Tunnel + static `dashboard.html`.
+We updated `README.md` with the CI badge, updated architecture diagram, ports table (public vs internal), real benchmark summary linking to `docs/BENCHMARKS.md`, and design decisions.
+
+### 2. Worked example: how TLS + WebSockets flow in production with Caddy
+1. Browser opens `https://stream.yourdomain.com/?gateway=https://stream.yourdomain.com` (or static Vercel/Cloudflare Pages URL).
+2. Browser sends `GET /stream` with `Upgrade: websocket` over TLS port `443` to Caddy.
+3. Caddy terminates TLS (using an auto-renewed Let's Encrypt certificate) and forwards the `Upgrade` + `Connection` headers over loopback to `127.0.0.1:8080`.
+4. `server.js` completes the exact same RFC 6455 `101 Switching Protocols` handshake, and Caddy tunnels encrypted `wss://` frames straight through while `6379`, `5432`, `8000`, and `8081` remain completely unreachable from the internet.
+
+### 3. What breaks if I remove or change X?
+1. **What if CI builds Docker images only after tests pass vs never building them?**
+   Without Docker builds in CI, a missing file in `Dockerfile.gateway` or `.dockerignore` (like forgetting `dashboard.html`) only breaks when you deploy to production.
+2. **What if I forget `ufw` / compose internal-only ports when deploying to a VPS?**
+   Exposing Redis (`6379`) or Postgres (`5432`) publicly turns a side project into an instant target for automated internet scanners.
+3. **What if I host `dashboard.html` on Vercel/Cloudflare Pages without setting `DASHBOARD_ORIGIN`?**
+   The browser blocks `fetch('/stats')` and `fetch('/trigger-test-alert')` with CORS errors even though the gateway itself is healthy.
+
+### 4. Interview questions & model answers
+1. **Why put a reverse proxy (Caddy/Nginx) in front of the raw Node TCP gateway in production?**
+   It terminates TLS (`https`/`wss`) with automatic cert renewal, handles HTTP edge limits/rate-limiting, and keeps application containers bound strictly to internal loopback networking.
+2. **How do you back up a containerized PostgreSQL database safely?**
+   Use `pg_dump` (logical consistent snapshot) rather than copying raw files out of a running `pgdata` volume, and store backups off the VM so a lost disk doesn't wipe alert history.
+
+### 5. Known limitations
+- **Placeholder CI badge URL**: Replace `OWNER` in the README badge link with your GitHub username/org after pushing.
+- **Single-VM deployment**: High availability (multi-node Redis Sentinel/Cluster, managed Postgres, load-balanced Gateway instances) is outside the scope of this single-host runbook.
+
+
 
 
 
