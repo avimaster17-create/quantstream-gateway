@@ -7,7 +7,7 @@ const OPCODE_PONG = 0xa;
 
 // Decodes one RFC 6455 frame from the start of buffer.
 // Returns null when the buffer does not yet hold the complete frame.
-function decodeFrame(buffer) {
+function decodeFrame(buffer, maxPayloadBytes = Infinity) {
     if (buffer.length < 2) return null;
 
     const firstByte = buffer[0];
@@ -33,6 +33,10 @@ function decodeFrame(buffer) {
         }
         payloadLength = Number(bigLength);
         offset += 8;
+    }
+
+    if (payloadLength > maxPayloadBytes) {
+        throw new RangeError(`WebSocket frame payload ${payloadLength} exceeds limit ${maxPayloadBytes}`);
     }
 
     let maskKey = null;
@@ -84,6 +88,10 @@ function encodeTextFrame(text) {
     return encodeFrame(OPCODE_TEXT, Buffer.from(text, 'utf8'));
 }
 
+function encodePing(payload = Buffer.alloc(0)) {
+    return encodeFrame(OPCODE_PING, payload);
+}
+
 function encodePong(payload = Buffer.alloc(0)) {
     return encodeFrame(OPCODE_PONG, payload);
 }
@@ -106,6 +114,7 @@ module.exports = {
     OPCODE_PONG,
     decodeFrame,
     encodeTextFrame,
+    encodePing,
     encodePong,
     encodeClose,
 };

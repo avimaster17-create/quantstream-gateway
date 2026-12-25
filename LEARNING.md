@@ -439,6 +439,40 @@ In `Dockerfile.gateway`:
 ### 5. Known limitations
 - **Docker CLI not installed on this Mac**: `docker compose up --build` and `docker compose --profile demo up` could not be executed locally here (files are ready for CI/Docker hosts; local SIGTERM/unit checks were verified directly).
 
+## Checkpoint 4B: Hardening for Load
+
+### 1. What was built
+We hardened `frames.js` and `server.js` against slow/abusive clients: per-socket backpressure drop (`writableLength > 1 MiB`), `MAX_CONNECTIONS` (`1000`), `MAX_HEADER_BYTES` (`16 KB`), `MAX_FRAME_BYTES` (`64 KB`), `MAX_FRAME_BUFFER_BYTES` (`128 KB`), `MAX_TICK_LINE_BYTES` (`8 KB`), `IDLE_TIMEOUT_MS` (`60s`), and periodic ping/pong keepalive (`25s`).
+We added `GET /metrics` returning JSON counters (`activeClients`, `framesSent`, `bytesSent`, `droppedClients`, `tickLinesReceived`, `tickLinesInvalid`) and `snapshot()` on `engine/metrics.js`.
+We added strict allow-list CORS + `OPTIONS` preflight via `DASHBOARD_ORIGIN` (never `*`), and updated `dashboard.html` to support `?gateway=https://host` (switching `ws`/`wss` automatically).
+Unit tests in `test/hardening.test.js` verify backpressure dropping, oversized frame rejection, CORS, tick line caps, `/metrics`, and `OPTIONS`.
+
+### 2. Worked example: what backpressure does to a slow client's queue
+Suppose 100 WebSocket clients connect and alerts arrive at `20 KB/s`:
+- 99 healthy clients drain TCP immediately (`socket.writableLength === 0`, `socket.write(frame)` returns `true`).
+- 1 client is on a frozen mobile tab. The kernel send buffer fills up, so Node buffers outgoing frames in memory: `writableLength` climbs `200 KB → 600 KB → 1.05 MB`.
+- On the next `broadcast()`, `socket.writableLength > MAX_WRITE_BUFFER_BYTES (1 MiB)` triggers: the gateway deletes that socket from `clients`, increments `droppedClients`, and calls `socket.destroy()`.
+- Memory stops growing at ~`1 MiB` per stuck client, and the 99 healthy clients keep receiving alerts with zero delay.
+
+### 3. What breaks if I remove or change X?
+1. **What if I skip the `writableLength` backpressure limit?**
+   A handful of stalled clients silently buffer gigabytes of outbound frames inside Node's heap until the entire gateway crashes with OOM — knocking offline *every* healthy client.
+2. **What if I set `Access-Control-Allow-Origin: *` in production?**
+   Any malicious website can fetch your gateway's `/stats`, `/metrics`, or `/trigger-test-alert` endpoints from a visitor's browser.
+3. **What if I omit ping/pong keepalive?**
+   Mobile/NAT clients that drop off without sending a TCP `FIN` stay in `clients` forever ("half-open sockets"), leaking memory and slots against `MAX_CONNECTIONS`.
+
+### 4. Interview questions & model answers
+1. **Why isn't `socket.write()`'s return value alone enough for broadcast fan-out?**
+   `write()` returning `false` just means the socket hit its `highWaterMark` (default `16 KB`). You shouldn't drop a healthy client on a momentary burst — pairing it with a higher `writableLength` cap (`1 MiB`) tolerates brief spikes while shedding genuinely stuck peers.
+2. **What does WebSocket close code `1009` mean vs `1002`?**
+   `1002` is a protocol error (e.g. unmasked client frame or malformed header), whereas `1009` specifically signals "Message Too Big" when a frame or buffer exceeds the configured limit.
+
+### 5. Known limitations
+- **No per-IP rate limiting**: One abusive host could still open up to `MAX_CONNECTIONS` connections (mitigate at Caddy/firewall/Cloudflare edge).
+- **HTTP request parser handles one request per connection**: Always responds with `Connection: close` (no HTTP keep-alive pipelining).
+
+
 
 
 

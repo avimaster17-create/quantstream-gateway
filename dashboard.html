@@ -674,8 +674,20 @@
 
 <script>
 (() => {
-  const wsProtocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
-  const wsUrl = `${wsProtocol}//${location.host || 'localhost:8080'}/stream`;
+  // Support ?gateway=https://host so dashboard.html can be hosted statically on Vercel/Cloudflare Pages.
+  const gatewayParam = new URLSearchParams(location.search).get('gateway');
+  let apiBase = '';
+  let wsUrl;
+  if (gatewayParam) {
+    const normalized = gatewayParam.replace(/\/+$/, '');
+    const parsedUrl = new URL(normalized.includes('://') ? normalized : `${location.protocol}//${normalized}`);
+    apiBase = parsedUrl.origin;
+    const wsProto = parsedUrl.protocol === 'https:' ? 'wss:' : 'ws:';
+    wsUrl = `${wsProto}//${parsedUrl.host}/stream`;
+  } else {
+    const wsProtocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
+    wsUrl = `${wsProtocol}//${location.host || 'localhost:8080'}/stream`;
+  }
 
   const el = (id) => document.getElementById(id);
 
@@ -852,7 +864,7 @@
     status.textContent = 'Publishing alert to Redis channel alerts:triggered…';
     status.style.color = '#8b9bb8';
     try {
-      const res = await fetch('/trigger-test-alert');
+      const res = await fetch(`${apiBase}/trigger-test-alert`);
       const data = await res.json();
       if (res.ok && data.published) {
         status.textContent = `Published at ${formatTime(Date.now())} — watch all open tabs receive it via WebSocket.`;
@@ -944,7 +956,7 @@
 
   async function pollStats() {
     try {
-      const res = await fetch('/stats', { cache: 'no-store' });
+      const res = await fetch(`${apiBase}/stats`, { cache: 'no-store' });
       const data = await res.json();
 
       el('activeClients').textContent = data.activeClients;

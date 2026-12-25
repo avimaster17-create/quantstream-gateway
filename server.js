@@ -7,8 +7,10 @@ const {
     OPCODE_TEXT,
     OPCODE_CLOSE,
     OPCODE_PING,
+    OPCODE_PONG,
     decodeFrame,
     encodeTextFrame,
+    encodePing,
     encodePong,
     encodeClose,
 } = require('./frames');
@@ -18,10 +20,47 @@ const GATEWAY_PORT = Number(process.env.GATEWAY_PORT) || 8080;
 const TICK_PORT = Number(process.env.TICK_PORT) || 8081;
 const DASHBOARD_PATH = path.join(__dirname, 'dashboard.html');
 
+// Hardening limits (override via env for load testing).
+const MAX_CONNECTIONS = Number(process.env.MAX_CONNECTIONS) || 1000;
+const MAX_HEADER_BYTES = Number(process.env.MAX_HEADER_BYTES) || 16 * 1024;
+const MAX_FRAME_BYTES = Number(process.env.MAX_FRAME_BYTES) || 64 * 1024;
+const MAX_FRAME_BUFFER_BYTES = Number(process.env.MAX_FRAME_BUFFER_BYTES) || 128 * 1024;
+const MAX_WRITE_BUFFER_BYTES = Number(process.env.MAX_WRITE_BUFFER_BYTES) || 1024 * 1024;
+const MAX_TICK_LINE_BYTES = Number(process.env.MAX_TICK_LINE_BYTES) || 8 * 1024;
+const IDLE_TIMEOUT_MS = Number(process.env.IDLE_TIMEOUT_MS) || 60000;
+const PING_INTERVAL_MS = Number(process.env.PING_INTERVAL_MS) || 25000;
+
+const ALLOWED_ORIGINS = new Set(
+    (process.env.DASHBOARD_ORIGIN || '')
+        .split(',')
+        .map((s) => s.trim())
+        .filter((s) => s.length > 0 && s !== '*')
+);
+
 const clients = new Set();
+const gatewayMetrics = {
+    activeConnections: 0,
+    framesSent: 0,
+    bytesSent: 0,
+    droppedClients: 0,
+    tickLinesReceived: 0,
+    tickLinesInvalid: 0,
+};
 let commandRedis = null;
 
-function sendHttp(socket, statusLine, contentType, body) {
+function getCorsHeaders(reqHeaders, allowList = ALLOWED_ORIGINS) {
+    const origin = reqHeaders && reqHeaders['origin'];
+    // Never reflect "*" or unknown origins in production.
+    if (!origin || !allowList.has(origin)) return [];
+    return [
+        `Access-Control-Allow-Origin: ${origin}`,
+        'Vary: Origin',
+        'Access-Control-Allow-Methods: GET, OPTIONS',
+        'Access-Control-Allow-Headers: Content-Type',
+    ];
+}
+
+function sendHttp(socket, statusLine, contentType, body, extraHeaders = []) {
     if (socket.destroyed || !socket.writable) return;
     const buf = Buffer.isBuffer(body) ? body : Buffer.from(body, 'utf8');
     const headers = [
@@ -29,20 +68,33 @@ function sendHttp(socket, statusLine, contentType, body) {
         `Content-Type: ${contentType}`,
         `Content-Length: ${buf.length}`,
         'Connection: close',
+        ...extraHeaders,
     ].join('\r\n');
     socket.write(headers + '\r\n\r\n');
     socket.end(buf);
 }
 
-function sendJson(socket, statusCode, payload) {
-    const statusText = statusCode === 200 ? 'OK' : 'Service Unavailable';
-    sendHttp(socket, `${statusCode} ${statusText}`, 'application/json; charset=utf-8', JSON.stringify(payload));
+function sendJson(socket, statusCode, payload, extraHeaders = []) {
+    const statusText = statusCode === 200 ? 'OK' : statusCode === 204 ? 'No Content' : 'Service Unavailable';
+    sendHttp(socket, `${statusCode} ${statusText}`, 'application/json; charset=utf-8', JSON.stringify(payload), extraHeaders);
 }
 
-async function handleStats(socket, redis) {
+function getMetricsSnapshot() {
+    return {
+        activeClients: clients.size,
+        activeConnections: gatewayMetrics.activeConnections,
+        framesSent: gatewayMetrics.framesSent,
+        bytesSent: gatewayMetrics.bytesSent,
+        droppedClients: gatewayMetrics.droppedClients,
+        tickLinesReceived: gatewayMetrics.tickLinesReceived,
+        tickLinesInvalid: gatewayMetrics.tickLinesInvalid,
+    };
+}
+
+async function handleStats(socket, redis, corsHeaders = []) {
     // Skip offline-queued commands when Redis is down so /stats responds immediately.
     if (!redis || redis.status !== 'ready') {
-        sendJson(socket, 200, { activeClients: clients.size, streamLength: 0, latestTicks: [], redisError: true });
+        sendJson(socket, 200, { activeClients: clients.size, streamLength: 0, latestTicks: [], redisError: true }, corsHeaders);
         return;
     }
 
@@ -64,15 +116,15 @@ async function handleStats(socket, redis) {
                 ts: Number(entry.ts),
             };
         });
-        sendJson(socket, 200, { activeClients: clients.size, streamLength, latestTicks });
+        sendJson(socket, 200, { activeClients: clients.size, streamLength, latestTicks }, corsHeaders);
     } catch (err) {
-        sendJson(socket, 200, { activeClients: clients.size, streamLength: 0, latestTicks: [], redisError: true });
+        sendJson(socket, 200, { activeClients: clients.size, streamLength: 0, latestTicks: [], redisError: true }, corsHeaders);
     }
 }
 
-async function handleTriggerTestAlert(socket, redis) {
+async function handleTriggerTestAlert(socket, redis, corsHeaders = []) {
     if (!redis || redis.status !== 'ready') {
-        sendJson(socket, 503, { published: false, redisError: true });
+        sendJson(socket, 503, { published: false, redisError: true }, corsHeaders);
         return;
     }
 
@@ -86,28 +138,45 @@ async function handleTriggerTestAlert(socket, redis) {
 
     try {
         await redis.publish('alerts:triggered', JSON.stringify(alert));
-        sendJson(socket, 200, { published: true });
+        sendJson(socket, 200, { published: true }, corsHeaders);
     } catch (err) {
-        sendJson(socket, 503, { published: false, redisError: true });
+        sendJson(socket, 503, { published: false, redisError: true }, corsHeaders);
     }
 }
 
-function broadcast(message, sockets = clients) {
+function broadcast(message, sockets = clients, options = {}) {
+    const maxWriteBufferBytes = options.maxWriteBufferBytes ?? MAX_WRITE_BUFFER_BYTES;
+    const metrics = options.metrics || gatewayMetrics;
     // Encode the WebSocket frame once per alert instead of once per connected client.
     const frame = encodeTextFrame(message);
+
     for (const socket of sockets) {
         if (socket.destroyed || !socket.writable) {
             sockets.delete(socket);
             continue;
         }
+        // Drop slow clients whose kernel/Node queue is already backed up so one peer cannot stall fan-out.
+        if ((socket.writableLength || 0) > maxWriteBufferBytes) {
+            sockets.delete(socket);
+            metrics.droppedClients += 1;
+            if (typeof socket.destroy === 'function') socket.destroy();
+            continue;
+        }
         try {
-            socket.write(frame);
+            const flushed = socket.write(frame);
+            metrics.framesSent += 1;
+            metrics.bytesSent += frame.length;
+            if (flushed === false && (socket.writableLength || 0) > maxWriteBufferBytes) {
+                sockets.delete(socket);
+                metrics.droppedClients += 1;
+                if (typeof socket.destroy === 'function') socket.destroy();
+            }
         } catch (err) {
             console.log('Broadcast write failed:', err.code || err.message);
             sockets.delete(socket);
+            metrics.droppedClients += 1;
         }
     }
-    console.log(`Broadcast alert to ${sockets.size} client(s)`);
 }
 
 // Fixed value from RFC 6455 section 1.3 (same for every WebSocket server)
@@ -139,21 +208,41 @@ function makeAcceptKey(clientKey) {
 }
 
 const server = net.createServer((socket) => {
-    console.log('Client connected!');
+    if (gatewayMetrics.activeConnections >= MAX_CONNECTIONS) {
+        sendHttp(socket, '503 Service Unavailable', 'text/plain', 'Too many connections');
+        return;
+    }
+
+    gatewayMetrics.activeConnections += 1;
     let upgraded = false;   // false = still speaking HTTP, true = now speaking WebSocket
+    let headerBuffer = Buffer.alloc(0);
     let frameBuffer = Buffer.alloc(0);
+    let connectionClosed = false;
+    socket.isAlive = true;
+
+    if (typeof socket.setTimeout === 'function') {
+        socket.setTimeout(IDLE_TIMEOUT_MS, () => {
+            if (!socket.destroyed) socket.destroy();
+        });
+    }
 
     socket.on('data', (data) => {
+        socket.isAlive = true;
+
         if (upgraded) {
+            if (frameBuffer.length + data.length > MAX_FRAME_BUFFER_BYTES) {
+                socket.end(encodeClose(1009, 'Frame buffer exceeded'));
+                return;
+            }
             frameBuffer = Buffer.concat([frameBuffer, data]);
 
             while (frameBuffer.length > 0) {
                 let frame;
                 try {
-                    frame = decodeFrame(frameBuffer);
+                    frame = decodeFrame(frameBuffer, MAX_FRAME_BYTES);
                 } catch (err) {
-                    socket.write(encodeClose(1002, 'Invalid frame'));
-                    socket.end();
+                    const code = err instanceof RangeError ? 1009 : 1002;
+                    socket.end(encodeClose(code, 'Invalid or oversized frame'));
                     return;
                 }
 
@@ -167,60 +256,75 @@ const server = net.createServer((socket) => {
 
                 // RFC 6455 section 5.1 forbids unmasked client-to-server frames.
                 if (!frame.masked) {
-                    socket.write(encodeClose(1002, 'Unmasked frame'));
-                    socket.end();
+                    socket.end(encodeClose(1002, 'Unmasked frame'));
                     return;
                 }
 
                 if (frame.opcode === OPCODE_TEXT) {
-                    socket.write(encodeTextFrame(frame.payload.toString('utf8')));
+                    const reply = encodeTextFrame(frame.payload.toString('utf8'));
+                    socket.write(reply);
+                    gatewayMetrics.framesSent += 1;
+                    gatewayMetrics.bytesSent += reply.length;
                 } else if (frame.opcode === OPCODE_PING) {
                     socket.write(encodePong(frame.payload));
+                } else if (frame.opcode === OPCODE_PONG) {
+                    socket.isAlive = true;
                 } else if (frame.opcode === OPCODE_CLOSE) {
                     const code = frame.payload.length >= 2 ? frame.payload.readUInt16BE(0) : undefined;
-                    socket.write(encodeClose(code));
-                    socket.end();
+                    socket.end(encodeClose(code));
                     return;
                 }
             }
             return;
         }
 
-        const requestString = data.toString();
+        if (headerBuffer.length + data.length > MAX_HEADER_BYTES) {
+            sendHttp(socket, '431 Request Header Fields Too Large', 'text/plain', 'HTTP headers too large');
+            return;
+        }
+        headerBuffer = Buffer.concat([headerBuffer, data]);
+        const headerEnd = headerBuffer.indexOf('\r\n\r\n');
+        if (headerEnd === -1) return;
+
+        const requestString = headerBuffer.subarray(0, headerEnd + 4).toString('utf8');
+        headerBuffer = Buffer.alloc(0);
+
         const { method, path: rawPath, headers } = parseRequest(requestString);
         const routePath = (rawPath || '').split('?')[0];
+        const corsHeaders = getCorsHeaders(headers);
 
-        if (routePath !== '/stats') {
-            console.log('--- RAW INCOMING REQUEST ---');
-            console.log(requestString);
+        if (method === 'OPTIONS') {
+            sendHttp(socket, '204 No Content', 'text/plain', '', corsHeaders);
+            return;
         }
 
         if (method === 'GET' && routePath === '/') {
             fs.readFile(DASHBOARD_PATH, (err, html) => {
                 if (err) {
-                    sendHttp(socket, '500 Internal Server Error', 'text/plain', 'Failed to load dashboard.html');
+                    sendHttp(socket, '500 Internal Server Error', 'text/plain', 'Failed to load dashboard.html', corsHeaders);
                     return;
                 }
-                sendHttp(socket, '200 OK', 'text/html; charset=utf-8', html);
+                sendHttp(socket, '200 OK', 'text/html; charset=utf-8', html, corsHeaders);
             });
 
         } else if (method === 'GET' && routePath === '/stats') {
-            handleStats(socket, commandRedis);
+            handleStats(socket, commandRedis, corsHeaders);
+
+        } else if (method === 'GET' && routePath === '/metrics') {
+            sendJson(socket, 200, getMetricsSnapshot(), corsHeaders);
 
         } else if (method === 'GET' && routePath === '/trigger-test-alert') {
-            handleTriggerTestAlert(socket, commandRedis);
+            handleTriggerTestAlert(socket, commandRedis, corsHeaders);
 
         } else if (method === 'GET' && routePath === '/health') {
-            socket.write('HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n\r\nStatus: Healthy');
-            socket.end();
+            sendHttp(socket, '200 OK', 'text/plain', 'Status: Healthy', corsHeaders);
 
         } else if (method === 'GET' && routePath === '/stream') {
             const key = headers['sec-websocket-key'];
             const wantsUpgrade = (headers['upgrade'] || '').toLowerCase() === 'websocket';
 
             if (!wantsUpgrade || !key) {
-                socket.write('HTTP/1.1 400 Bad Request\r\nContent-Type: text/plain\r\n\r\nExpected a WebSocket upgrade request');
-                socket.end();
+                sendHttp(socket, '400 Bad Request', 'text/plain', 'Expected a WebSocket upgrade request', corsHeaders);
                 return;
             }
 
@@ -234,34 +338,28 @@ const server = net.createServer((socket) => {
             socket.write(response);
             upgraded = true;                  // from now on, 'data' means frames
             clients.add(socket);
-            console.log(`WebSocket handshake complete (active clients: ${clients.size})`);
             // NOTE: no socket.end() here, the connection stays open
 
         } else {
-            socket.write('HTTP/1.1 404 Not Found\r\nContent-Type: text/plain\r\n\r\nRoute doesn\'t exist!');
-            socket.end();
+            sendHttp(socket, '404 Not Found', 'text/plain', "Route doesn't exist!", corsHeaders);
         }
     });
 
-    const removeClient = () => {
-        if (clients.delete(socket)) {
-            console.log(`Removed client (active clients: ${clients.size})`);
+    const cleanup = () => {
+        clients.delete(socket);
+        if (!connectionClosed) {
+            connectionClosed = true;
+            gatewayMetrics.activeConnections = Math.max(0, gatewayMetrics.activeConnections - 1);
         }
     };
 
     socket.on('error', (err) => {
-        removeClient();
+        cleanup();
         console.log('Socket error:', err.code);   // prevents a crash on connection reset
     });
 
-    socket.on('end', () => {
-        removeClient();
-        console.log('Client disconnected.');
-    });
-
-    socket.on('close', () => {
-        removeClient();
-    });
+    socket.on('end', cleanup);
+    socket.on('close', cleanup);
 });
 
 function isValidTick(value) {
@@ -279,12 +377,19 @@ function isValidTick(value) {
     );
 }
 
-function createTickServer(redis) {
+function createTickServer(redis, metrics = gatewayMetrics) {
     return net.createServer((socket) => {
         let lineBuffer = '';
 
         socket.on('data', (chunk) => {
             lineBuffer += chunk.toString('utf8');
+            if (lineBuffer.length > MAX_TICK_LINE_BYTES) {
+                // Drop runaway unterminated lines before memory grows unbounded.
+                metrics.tickLinesInvalid += 1;
+                lineBuffer = '';
+                console.warn(`Dropped oversized tick line (>${MAX_TICK_LINE_BYTES} bytes)`);
+                return;
+            }
             const lines = lineBuffer.split('\n');
             // Keep the incomplete tail for the next 'data' event (empty string if chunk ended with '\n').
             lineBuffer = lines.pop();
@@ -292,16 +397,19 @@ function createTickServer(redis) {
             for (const line of lines) {
                 const trimmed = line.trim();
                 if (!trimmed) continue;
+                metrics.tickLinesReceived += 1;
 
                 let tick;
                 try {
                     tick = JSON.parse(trimmed);
                 } catch (err) {
+                    metrics.tickLinesInvalid += 1;
                     console.warn('Skipping invalid tick JSON:', trimmed);
                     continue;
                 }
 
                 if (!isValidTick(tick)) {
+                    metrics.tickLinesInvalid += 1;
                     console.warn('Skipping malformed tick object:', trimmed);
                     continue;
                 }
@@ -356,6 +464,29 @@ if (require.main === module) {
 
     const tickServer = createTickServer(redis);
 
+    // Ping/pong keepalive reaps half-open peers that stopped responding without a TCP FIN.
+    const pingFrame = encodePing();
+    const pingTimer = setInterval(() => {
+        for (const socket of clients) {
+            if (socket.destroyed || !socket.writable) {
+                clients.delete(socket);
+                continue;
+            }
+            if (socket.isAlive === false) {
+                clients.delete(socket);
+                gatewayMetrics.droppedClients += 1;
+                socket.destroy();
+                continue;
+            }
+            socket.isAlive = false;
+            try { socket.write(pingFrame); } catch (_) {
+                clients.delete(socket);
+                socket.destroy();
+            }
+        }
+    }, PING_INTERVAL_MS);
+    pingTimer.unref();
+
     server.listen(GATEWAY_PORT, () => {
         console.log(`QuantStream TCP Gateway listening on port ${GATEWAY_PORT}...`);
     });
@@ -369,6 +500,7 @@ if (require.main === module) {
         if (shuttingDown) return;
         shuttingDown = true;
         console.log(`${sig} received — closing gateway gracefully...`);
+        clearInterval(pingTimer);
         const closeFrame = encodeClose(1001, 'Server shutting down');
         for (const socket of clients) {
             if (!socket.destroyed && socket.writable) {
@@ -386,4 +518,15 @@ if (require.main === module) {
     process.on('SIGTERM', () => void shutdown('SIGTERM'));
 }
 
-module.exports = { parseRequest, makeAcceptKey, isValidTick, createTickServer, broadcast, clients };
+module.exports = {
+    parseRequest,
+    makeAcceptKey,
+    isValidTick,
+    createTickServer,
+    broadcast,
+    getCorsHeaders,
+    getMetricsSnapshot,
+    clients,
+    gatewayMetrics,
+    server,
+};
