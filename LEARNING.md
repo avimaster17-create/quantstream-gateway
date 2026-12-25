@@ -764,6 +764,32 @@ If your canonicalizer accidentally dropped `op`, or your behavioral bridge retur
 ### 4. Known limitations
 - **5 focused mutants** cover the core failure modes; they don't replace human review of `evals/REVIEW.md`.
 
+## Checkpoint 6D: `POST /demo/compile` & Compiler Tester Tab
+
+### 1. What was built
+We added `POST /demo/compile` in `server.js` forwarding strictly to Brain's compile-only `/rules/compile` (never `/rules`), with a `4 KB` body cap, `500`-char text cap, per-IP rate limit (`10 req/min`), CORS allow-list, and `DEMO_MODE=true` forcing `FakeProvider` inside `brain/providers.py`.
+We added unit tests proving `POST /demo/compile` safety, caps, rate limits, and `DEMO_MODE=true` override.
+We added the **Compiler Tester** tab to `dashboard.html` with `5` normal and `5` injection preload buttons taken from the dataset, rendering all ASTs/errors strictly via `textContent`.
+
+### 2. Worked example: defense-in-depth for a public demo button
+1. Browser clicks **Attack 1** and sends `POST /demo/compile` to Gateway (`:8080`), never directly to Brain (`:8000`, which stays internal).
+2. Gateway checks per-IP rate limit (`<= 10/min`), body cap (`<= 4 KB`), and text cap (`<= 500` chars).
+3. Gateway forwards to `http://brain:8000/rules/compile` (compile-only, zero Redis mutation).
+4. Brain enforces `DEMO_MODE=true` → `FakeProvider` (zero API spend), runs `validate_rule()`, and returns HTTP `422`.
+5. Dashboard renders the `422` JSON via `textContent` so nothing executes in the browser.
+
+### 3. What breaks if I remove or change X?
+1. **What if the browser called `http://brain:8000/rules` directly?**
+   You'd expose an internal service, bypass Gateway rate limits/CORS, and let any visitor pollute Redis with stored rules.
+2. **What if `DEMO_MODE=true` didn't force `FakeProvider` on a public URL?**
+   Anyone scripting requests against your demo link could drain your real LLM API quota overnight.
+3. **What if `POST /demo/compile` lacked the `4 KB` body cap?**
+   An attacker could send megabytes of JSON per request to exhaust Gateway memory.
+
+### 4. Known limitations
+- **In-memory per-IP rate limit**: Resets on Gateway restart and is single-process (use edge rate limiting at Caddy/Cloudflare in production).
+
+
 
 
 

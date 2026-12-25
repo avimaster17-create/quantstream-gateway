@@ -21,6 +21,13 @@ const TICK_PORT = Number(process.env.TICK_PORT) || 8081;
 const DASHBOARD_PATH = path.join(__dirname, 'dashboard.html');
 const EVAL_REPORT_PATH = path.join(__dirname, 'evals', 'latest_report.json');
 const MAX_EVAL_REPORT_BYTES = 200 * 1024;
+const BRAIN_URL = (process.env.BRAIN_URL || 'http://127.0.0.1:8000').replace(/\/+$/, '');
+const DEMO_MODE = /^(1|true|yes)$/i.test(process.env.DEMO_MODE || 'true');
+const MAX_DEMO_BODY_BYTES = 4096;
+const MAX_DEMO_TEXT_CHARS = 500;
+const DEMO_RATE_LIMIT = Number(process.env.DEMO_RATE_LIMIT) || 10;
+const DEMO_RATE_WINDOW_MS = 60 * 1000;
+const demoRateBuckets = new Map();
 
 // Hardening limits (override via env for load testing).
 const MAX_CONNECTIONS = Number(process.env.MAX_CONNECTIONS) || 1000;
@@ -57,7 +64,7 @@ function getCorsHeaders(reqHeaders, allowList = ALLOWED_ORIGINS) {
     return [
         `Access-Control-Allow-Origin: ${origin}`,
         'Vary: Origin',
-        'Access-Control-Allow-Methods: GET, OPTIONS',
+        'Access-Control-Allow-Methods: GET, POST, OPTIONS',
         'Access-Control-Allow-Headers: Content-Type',
     ];
 }
@@ -95,6 +102,63 @@ function sendEvalReport(socket, corsHeaders = [], reportPath = EVAL_REPORT_PATH)
             sendHttp(socket, '200 OK', 'application/json; charset=utf-8', data, corsHeaders);
         });
     });
+}
+
+function checkDemoRateLimit(ip, buckets = demoRateBuckets, limit = DEMO_RATE_LIMIT, windowMs = DEMO_RATE_WINDOW_MS, now = Date.now()) {
+    const key = ip || 'unknown';
+    const recent = (buckets.get(key) || []).filter((ts) => now - ts < windowMs);
+    if (recent.length >= limit) {
+        buckets.set(key, recent);
+        return false;
+    }
+    recent.push(now);
+    buckets.set(key, recent);
+    return true;
+}
+
+async function handleDemoCompile(socket, bodyText, remoteIp, corsHeaders = [], options = {}) {
+    const fetchFn = options.fetchFn || fetch;
+    const targetUrl = `${options.brainUrl || BRAIN_URL}/rules/compile`; // Compile-only: NEVER /rules.
+    const rateCheck = options.checkRateLimit || checkDemoRateLimit;
+
+    if (!rateCheck(remoteIp)) {
+        sendHttp(socket, '429 Too Many Requests', 'application/json; charset=utf-8', JSON.stringify({ error: 'Rate limit exceeded. Try again in a minute.' }), corsHeaders);
+        return;
+    }
+
+    let parsed;
+    try {
+        parsed = JSON.parse(bodyText);
+    } catch (_) {
+        sendHttp(socket, '400 Bad Request', 'application/json; charset=utf-8', JSON.stringify({ error: 'Invalid JSON body' }), corsHeaders);
+        return;
+    }
+
+    const text = parsed && typeof parsed.text === 'string' ? parsed.text : '';
+    if (text.length > MAX_DEMO_TEXT_CHARS) {
+        sendHttp(socket, '422 Unprocessable Entity', 'application/json; charset=utf-8', JSON.stringify({ error: `Input exceeds ${MAX_DEMO_TEXT_CHARS} characters` }), corsHeaders);
+        return;
+    }
+
+    try {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 5000);
+        const resp = await fetchFn(targetUrl, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ text }),
+            signal: controller.signal,
+        });
+        clearTimeout(timer);
+        const raw = await resp.text();
+        let data;
+        try { data = JSON.parse(raw); } catch (_) { data = { error: raw }; }
+        const statusText = resp.status === 200 ? 'OK' : resp.status === 422 ? 'Unprocessable Entity' : resp.status === 504 ? 'Gateway Timeout' : 'Bad Gateway';
+        const out = (data && typeof data === 'object' && !Array.isArray(data)) ? { ...data, demoMode: DEMO_MODE } : data;
+        sendHttp(socket, `${resp.status} ${statusText}`, 'application/json; charset=utf-8', JSON.stringify(out), corsHeaders);
+    } catch (err) {
+        sendHttp(socket, '502 Bad Gateway', 'application/json; charset=utf-8', JSON.stringify({ error: 'Brain service unavailable', demoMode: DEMO_MODE }), corsHeaders);
+    }
 }
 
 function sendJson(socket, statusCode, payload, extraHeaders = []) {
@@ -239,6 +303,7 @@ const server = net.createServer((socket) => {
     gatewayMetrics.activeConnections += 1;
     let upgraded = false;   // false = still speaking HTTP, true = now speaking WebSocket
     let headerBuffer = Buffer.alloc(0);
+    let pendingPost = null;
     let frameBuffer = Buffer.alloc(0);
     let connectionClosed = false;
     socket.isAlive = true;
@@ -318,6 +383,22 @@ const server = net.createServer((socket) => {
             return;
         }
 
+        if (pendingPost) {
+            pendingPost.buf = Buffer.concat([pendingPost.buf, data]);
+            if (pendingPost.buf.length > MAX_DEMO_BODY_BYTES) {
+                const cors = pendingPost.corsHeaders;
+                pendingPost = null;
+                sendHttp(socket, '413 Payload Too Large', 'application/json; charset=utf-8', JSON.stringify({ error: 'Request body too large' }), cors);
+                return;
+            }
+            if (pendingPost.buf.length >= pendingPost.contentLength) {
+                const req = pendingPost;
+                pendingPost = null;
+                void handleDemoCompile(socket, req.buf.subarray(0, req.contentLength).toString('utf8'), socket.remoteAddress, req.corsHeaders);
+            }
+            return;
+        }
+
         if (headerBuffer.length + data.length > MAX_HEADER_BYTES) {
             sendHttp(socket, '431 Request Header Fields Too Large', 'text/plain', 'HTTP headers too large');
             return;
@@ -327,6 +408,7 @@ const server = net.createServer((socket) => {
         if (headerEnd === -1) return;
 
         const requestString = headerBuffer.subarray(0, headerEnd + 4).toString('utf8');
+        const bodyTail = headerBuffer.subarray(headerEnd + 4);
         headerBuffer = Buffer.alloc(0);
 
         const { method, path: rawPath, headers } = parseRequest(requestString);
@@ -335,6 +417,20 @@ const server = net.createServer((socket) => {
 
         if (method === 'OPTIONS') {
             sendHttp(socket, '204 No Content', 'text/plain', '', corsHeaders);
+            return;
+        }
+
+        if (method === 'POST' && routePath === '/demo/compile') {
+            const contentLength = Number(headers['content-length'] || 0);
+            if (!Number.isFinite(contentLength) || contentLength < 0 || contentLength > MAX_DEMO_BODY_BYTES || bodyTail.length > MAX_DEMO_BODY_BYTES) {
+                sendHttp(socket, '413 Payload Too Large', 'application/json; charset=utf-8', JSON.stringify({ error: 'Request body too large' }), corsHeaders);
+                return;
+            }
+            if (bodyTail.length >= contentLength) {
+                void handleDemoCompile(socket, bodyTail.subarray(0, contentLength).toString('utf8'), socket.remoteAddress, corsHeaders);
+            } else {
+                pendingPost = { buf: bodyTail, contentLength, corsHeaders };
+            }
             return;
         }
 
@@ -633,6 +729,8 @@ module.exports = {
     getCorsHeaders,
     getMetricsSnapshot,
     sendEvalReport,
+    checkDemoRateLimit,
+    handleDemoCompile,
     clients,
     gatewayMetrics,
     server,

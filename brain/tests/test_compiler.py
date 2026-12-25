@@ -190,6 +190,15 @@ async def test_redis_outage_returns_503_on_rules_endpoints() -> None:
     assert r_del.status_code == 503
 
 
+def test_demo_mode_forces_fake_provider(monkeypatch: pytest.MonkeyPatch) -> None:
+    from brain.providers import create_provider
+
+    monkeypatch.setenv("DEMO_MODE", "true")
+    monkeypatch.setenv("LLM_PROVIDER", "gemini")
+    prov = create_provider()
+    assert prov.name == "fake"
+
+
 @pytest.mark.asyncio
 async def test_ten_nl_eval_seed_fixtures() -> None:
     cases = json.loads(NL_FIXTURES_PATH.read_text(encoding="utf-8"))["cases"]

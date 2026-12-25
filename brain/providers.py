@@ -261,6 +261,11 @@ class GeminiProvider:
 
 
 def create_provider() -> LLMProvider:
+    # DEMO_MODE forces the zero-cost fake provider so public deployments can never spend API credits.
+    demo_mode = os.getenv("DEMO_MODE", "").strip().lower() in ("1", "true", "yes")
+    if demo_mode:
+        return FakeProvider(model="fake-rule-v1")
+
     provider_name = os.getenv("LLM_PROVIDER", "fake").strip().lower()
     api_key = os.getenv("LLM_API_KEY", "").strip()
     model = os.getenv("LLM_MODEL", "").strip()
