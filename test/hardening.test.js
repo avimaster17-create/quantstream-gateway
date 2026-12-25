@@ -62,7 +62,13 @@ test('tick server tracks valid/invalid counts and drops oversized unterminated l
     const metrics = { tickLinesReceived: 0, tickLinesInvalid: 0 };
     const fakeRedis = { xadd: async () => '1-0' };
     const tickServer = createTickServer(fakeRedis, metrics);
+    let destroyed = false;
     const fakeSocket = new EventEmitter();
+    fakeSocket.destroyed = false;
+    fakeSocket.destroy = () => {
+        destroyed = true;
+        fakeSocket.destroyed = true;
+    };
     tickServer.emit('connection', fakeSocket);
 
     fakeSocket.emit('data', Buffer.from('bad-json\n{"symbol":"AAPL","price":190,"volume":10,"ts":1}\n'));
@@ -71,6 +77,7 @@ test('tick server tracks valid/invalid counts and drops oversized unterminated l
 
     assert.equal(metrics.tickLinesReceived, 2);
     assert.equal(metrics.tickLinesInvalid, 2); // bad-json + oversized unterminated line
+    assert.equal(destroyed, true);
 });
 
 test('GET /metrics returns JSON counters and OPTIONS preflight returns 204', () => {

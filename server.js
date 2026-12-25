@@ -391,7 +391,9 @@ function createTickServer(redis, metrics = gatewayMetrics) {
             if (lineBuffer.length > MAX_TICK_LINE_BYTES) {
                 metrics.tickLinesInvalid += 1;
                 lineBuffer = '';
-                console.warn(`Dropped oversized tick line (>${MAX_TICK_LINE_BYTES} bytes)`);
+                console.warn(`Closing tick socket: unterminated line exceeded ${MAX_TICK_LINE_BYTES} bytes`);
+                if (typeof socket.destroy === 'function') socket.destroy();
+                return;
             }
 
             const usePipeline = typeof redis.pipeline === 'function';
