@@ -124,8 +124,34 @@ function createAlertStore(pool, options = {}) {
     };
 }
 
-function createPgPool(connectionString) {
-    const pool = new Pool({ connectionString });
+function buildPoolConfig(connectionString, env = process.env) {
+    const sslMode = (env.PGSSLMODE || '').trim().toLowerCase();
+    const urlRequestsSsl = typeof connectionString === 'string' && /sslmode=(require|verify-full|verify-ca)/i.test(connectionString);
+
+    let ssl = false;
+    if (sslMode === 'disable') {
+        ssl = false;
+    } else if (sslMode === 'require') {
+        ssl = { rejectUnauthorized: false };
+    } else if (sslMode === 'verify-full' || sslMode === 'verify-ca') {
+        ssl = { rejectUnauthorized: true };
+    } else if (urlRequestsSsl) {
+        ssl = { rejectUnauthorized: /sslmode=verify-(full|ca)/i.test(connectionString) };
+    }
+
+    return {
+        connectionString,
+        ssl,
+        max: Number(env.PG_POOL_MAX) || 5,
+        // Generous connect timeout tolerates scale-to-zero cold starts on hosted Postgres (e.g. Neon).
+        connectionTimeoutMillis: Number(env.PG_CONNECT_TIMEOUT_MS) || 10000,
+        idleTimeoutMillis: Number(env.PG_IDLE_TIMEOUT_MS) || 30000,
+        statement_timeout: Number(env.PG_STATEMENT_TIMEOUT_MS) || 5000,
+    };
+}
+
+function createPgPool(connectionString, env = process.env) {
+    const pool = new Pool(buildPoolConfig(connectionString, env));
     pool.on('error', (err) => {
         console.warn('Postgres pool error:', err.message);
     });
@@ -136,6 +162,7 @@ module.exports = {
     FLUSH_INTERVAL_MS,
     BATCH_SIZE,
     buildInsertQuery,
+    buildPoolConfig,
     createAlertStore,
     createPgPool,
 };

@@ -2,7 +2,7 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { createAlertStore } = require('../engine/store');
+const { buildPoolConfig, createAlertStore } = require('../engine/store');
 
 function makeAlert(i) {
     return {
@@ -114,4 +114,17 @@ test('alert store runs periodic Postgres retention prune when configured', async
     assert.match(queries[2].text, /DELETE FROM alerts/);
     assert.deepEqual(queries[2].values, [500]);
     await store.close();
+});
+
+test('buildPoolConfig configures SSL modes and cold-start timeouts cleanly', () => {
+    const local = buildPoolConfig('postgres://u:p@localhost:5432/db', {});
+    assert.equal(local.ssl, false);
+    assert.equal(local.max, 5);
+    assert.equal(local.connectionTimeoutMillis, 10000);
+
+    const hosted = buildPoolConfig('postgres://u:p@ep-cool.neon.tech/db?sslmode=require', {});
+    assert.deepEqual(hosted.ssl, { rejectUnauthorized: false });
+
+    const strict = buildPoolConfig('postgres://u:p@db.example.com/db', { PGSSLMODE: 'verify-full' });
+    assert.deepEqual(strict.ssl, { rejectUnauthorized: true });
 });

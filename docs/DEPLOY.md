@@ -119,3 +119,28 @@ Great for showing the project live with zero cloud cost:
 - **Cloudflare quick tunnels** have ephemeral URLs (they change on restart), no uptime SLA, and stop whenever your laptop sleeps.
 - **Static hosts (Vercel / Cloudflare Pages)** serve only `dashboard.html` — they do not run Redis, Postgres, the Node Engine, or persistent WebSockets.
 - Do not expose `/trigger-test-alert` publicly without rate limiting or auth for anything beyond a temporary demo.
+
+---
+
+## Option C: Using a Hosted Postgres (e.g., Neon)
+
+Local `postgres:16-alpine` remains the default for dev, tests, CI, and load tests. To point the Engine at a hosted Postgres instead:
+
+1. Apply `scripts/init.sql` once against your hosted database.
+2. Put the connection string in `.env` (never commit it):
+   ```bash
+   DATABASE_URL=postgres://<user>:<password>@<host>/<db>?sslmode=require
+   PGSSLMODE=require
+   ```
+3. Start Compose with the hosted-DB overlay (skips the local Postgres container):
+   ```bash
+   docker compose -f docker-compose.yml -f docker-compose.hosted-db.yml up -d --build
+   ```
+
+`engine/store.js` configures `PGSSLMODE`/URL SSL automatically, caps the pool (`max=5`), and uses a `10s` connect timeout + bounded retry queue so live WebSocket alerts continue flowing during a cold start.
+
+### Honest hosted free-tier limits
+
+- **Scale-to-zero cold starts**: Serverless Postgres databases pause after idle periods and take `~0.5–3s` to wake up on the first write (our queued async batch writer shields the hot loop from blocking).
+- **Storage & compute caps**: Free tiers limit storage (e.g., `~0.5 GB`) and monthly active compute hours.
+- **Do NOT run load tests against a free hosted DB**: Use local `postgres:16-alpine` for `loadtest/` so you don't burn monthly quota or trigger rate limits.

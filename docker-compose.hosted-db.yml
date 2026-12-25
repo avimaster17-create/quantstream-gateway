@@ -1,0 +1,13 @@
+# Optional overlay: skip the local Postgres container when DATABASE_URL points to a hosted DB (e.g. Neon).
+# Usage: docker compose -f docker-compose.yml -f docker-compose.hosted-db.yml up -d --build
+services:
+  postgres:
+    profiles: ["local-only"]
+
+  engine:
+    environment:
+      DATABASE_URL: ${DATABASE_URL:?Set DATABASE_URL in .env for hosted Postgres}
+      PGSSLMODE: ${PGSSLMODE:-require}
+    depends_on: !override
+      redis:
+        condition: service_healthy

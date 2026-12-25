@@ -667,6 +667,39 @@ We wrote `docs/EVALS.md` documenting dataset design, worked metric definitions, 
 ### 5. Known limitations
 - **Real-provider improvement loop pending**: No `LLM_API_KEY` was available on this host, so prompt tuning on a live model has not been executed yet.
 
+## Checkpoint 5E: Pluggable Postgres
+
+### 1. What was built
+We confirmed `DATABASE_URL` selects the database and added `buildPoolConfig()` in `engine/store.js` supporting `PGSSLMODE` (`disable`, `require`, `verify-full`, `verify-ca`) plus URL `sslmode=` detection.
+Pool defaults are safe for serverless/hosted Postgres (`max: 5`, `connectionTimeoutMillis: 10000`, `idleTimeoutMillis: 30000`, `statement_timeout: 5000`).
+We kept `postgres:16-alpine` as the default in `docker-compose.yml` and added `docker-compose.hosted-db.yml` to skip local Postgres when using a hosted DB like Neon.
+We documented hosted-DB limits, cold starts, and the "no load tests against free tier" rule in `docs/DEPLOY.md`.
+
+### 2. Worked example: cold-start tolerance during scale-to-zero
+1. Hosted Postgres sleeps after 5 minutes idle.
+2. An alert triggers: Engine calls `PUBLISH alerts:triggered` immediately (`~1ms`), then `store.enqueue(alert)`.
+3. On the next `100ms` flush, `pool.query()` opens a TLS connection (`connectionTimeoutMillis: 10000` gives plenty of room for the `1–2s` wake-up).
+4. If the wake-up still fails temporarily, the bounded retry queue retains the batch while WebSocket alerts keep firing uninterrupted.
+
+### 3. What breaks if I remove or change X?
+1. **What if `ssl` stays `false` when connecting to Neon or RDS?**
+   Hosted databases reject plaintext connections (`no encryption`) and every batch insert fails until TLS is enabled.
+2. **What if `connectionTimeoutMillis` is too low (e.g. `500ms`)?**
+   Every cold-start wake-up times out before Postgres finishes resuming, causing endless retry churn.
+3. **What if you run `tick-blaster.js` against a free hosted DB?**
+   You exhaust monthly compute/storage quota in minutes and risk getting throttled or billed.
+
+### 4. Interview questions & model answers
+1. **Why cap the Postgres pool size (`max: 5`) for an alert worker?**
+   The worker flushes sequentially in batches of up to 100 rows — a tiny pool prevents connection exhaustion on managed/serverless databases while leaving headroom for dashboards and admin queries.
+2. **Why keep local Alpine Postgres as the default instead of Neon for CI and load tests?**
+   Local Postgres is free, deterministic, low-latency, disposable, and never leaks credentials or hits external rate limits.
+
+### 5. Known limitations
+- **No connection-string secret rotation**: Rotating `DATABASE_URL` requires restarting the Engine container.
+- **No read-replica routing**: All queries (batch inserts + periodic retention prune) use the single primary pool.
+
+
 
 
 
