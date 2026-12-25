@@ -256,7 +256,15 @@ const server = net.createServer((socket) => {
 
                 // RFC 6455 section 5.1 forbids unmasked client-to-server frames.
                 if (!frame.masked) {
+                    clients.delete(socket);
                     socket.end(encodeClose(1002, 'Unmasked frame'));
+                    return;
+                }
+
+                // Fragmentation is intentionally unsupported; fail closed rather than corrupting streams.
+                if (!frame.fin) {
+                    clients.delete(socket);
+                    socket.end(encodeClose(1003, 'Fragmentation not supported'));
                     return;
                 }
 
@@ -271,7 +279,16 @@ const server = net.createServer((socket) => {
                     socket.isAlive = true;
                 } else if (frame.opcode === OPCODE_CLOSE) {
                     const code = frame.payload.length >= 2 ? frame.payload.readUInt16BE(0) : undefined;
+                    clients.delete(socket);
                     socket.end(encodeClose(code));
+                    return;
+                } else if (frame.opcode === 0x2) {
+                    clients.delete(socket);
+                    socket.end(encodeClose(1003, 'Binary frames not supported'));
+                    return;
+                } else {
+                    clients.delete(socket);
+                    socket.end(encodeClose(1002, 'Unsupported opcode'));
                     return;
                 }
             }

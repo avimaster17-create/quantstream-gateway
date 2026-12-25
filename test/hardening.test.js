@@ -120,3 +120,49 @@ test('engine metrics snapshot matches structured observability fields', () => {
     assert.equal(snap.p50Ms, 5);
     assert.equal(snap.p95Ms, 5);
 });
+
+function upgradeFakeWsSocket() {
+    const written = [];
+    let ended = false;
+    const sock = new EventEmitter();
+    sock.destroyed = false;
+    sock.writable = true;
+    sock.setTimeout = () => {};
+    sock.destroy = () => { sock.destroyed = true; };
+    sock.write = (data) => { written.push(data); return true; };
+    sock.end = (data) => {
+        if (data) written.push(data);
+        ended = true;
+        sock.destroyed = true;
+    };
+    server.emit('connection', sock);
+    sock.emit('data', Buffer.from(
+        'GET /stream HTTP/1.1\r\n' +
+        'Host: localhost\r\n' +
+        'Upgrade: websocket\r\n' +
+        'Connection: Upgrade\r\n' +
+        'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n' +
+        'Sec-WebSocket-Version: 13\r\n\r\n'
+    ));
+    return { sock, written, isEnded: () => ended };
+}
+
+test('rejects fragmented frames and invalid opcodes with close frame', () => {
+    // Fragmented text frame (FIN=0, opcode=0x1, MASK=1, len=2, key=0, payload='hi')
+    const frag = Buffer.from([0x01, 0x82, 0x00, 0x00, 0x00, 0x00, 0x68, 0x69]);
+    const c1 = upgradeFakeWsSocket();
+    c1.sock.emit('data', frag);
+    assert.equal(c1.isEnded(), true);
+    const close1 = decodeFrame(c1.written[c1.written.length - 1]);
+    assert.equal(close1.opcode, 0x8);
+    assert.equal(close1.payload.readUInt16BE(0), 1003);
+
+    // Invalid/reserved opcode (FIN=1, opcode=0x5, MASK=1, len=0)
+    const badOp = Buffer.from([0x85, 0x80, 0x00, 0x00, 0x00, 0x00]);
+    const c2 = upgradeFakeWsSocket();
+    c2.sock.emit('data', badOp);
+    assert.equal(c2.isEnded(), true);
+    const close2 = decodeFrame(c2.written[c2.written.length - 1]);
+    assert.equal(close2.opcode, 0x8);
+    assert.equal(close2.payload.readUInt16BE(0), 1002);
+});
