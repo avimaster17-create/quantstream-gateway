@@ -375,6 +375,40 @@ Suppose `NVDA`'s last 100 volumes alternate `900, 1100, 900, 1100, ...`:
 - **Non-robust statistics**: Mean and `std` are sensitive to extreme spikes; after one huge spike enters the window, sensitivity drops until it ages out 100 ticks later (in production, consider MAD / modified z-score or EWMA).
 - **No Postgres persistence for anomaly alerts yet**: Anomalies are published to `alerts:triggered` for live WebSocket fan-out only.
 
+## Checkpoint 3D: End-to-End Demo & Documentation
+
+### 1. What was built
+We added `scripts/demo.md` documenting the exact sequence to run Gateway, Engine, Brain (`LLM_PROVIDER=fake`), Anomaly Worker, `wscat`, and `simulator.js --spike`.
+We updated `README.md` with the full Mermaid architecture diagram covering Node + Python services, Python 3.12 venv instructions, env vars, and core design decisions.
+We executed the full live pipeline end-to-end: English text → `POST /rules` → validated JSON in Redis `rules` → Node Engine `XREADGROUP` → `PUBLISH alerts:triggered` → `wscat` WebSocket delivery.
+
+### 2. Worked example: how one English sentence crosses 4 processes
+1. `POST http://localhost:8000/rules` sends `"Alert me if any tech stock's volume spikes 300% while the price drops"`.
+2. Brain (`FakeProvider` + `expand_symbol_groups(["tech"])` + `validate_rule()`) stores `{ id: "volume-spike-300-...", symbols: ["AAPL","NVDA","MSFT","TSLA"], when: { all: [...] } }` in Redis hash `rules`.
+3. Within `2s`, `engine/engine.js` reloads `rules` via `HGETALL rules`.
+4. `simulator.js --spike` sends a `5x` volume + `-1.5%` price-dip tick over TCP `:8081` → `server.js` `XADD`s to `market:ticks` → **both** `engine` and `anomaly` consumer groups receive it independently.
+5. `engine` matches the compiled rule, `PUBLISH`es to `alerts:triggered`, and `server.js` broadcasts the RFC 6455 text frame to connected WebSocket clients.
+
+### 3. What breaks if I remove or change X?
+1. **What if I forget `XGROUP CREATE` with a distinct group name (`anomaly`) for the Python worker?**
+   Sharing `engine` causes Redis to split ticks across Node and Python instead of broadcasting every tick to both.
+2. **What if I point `POST /rules` to a different Redis DB/URL than `engine/engine.js`?**
+   Rules appear stored in Brain's `GET /rules`, yet the Engine never loads them or fires alerts.
+3. **What if I run Brain with system Python 3.9 instead of `brain/.venv` (Python 3.12)?**
+   Modern dependencies and union type syntax (`X | Y`) break or install into the wrong global environment.
+
+### 4. Interview questions & model answers
+1. **Walk me through the end-to-end latency path from a market tick to a user's browser.**
+   TCP `:8081` NDJSON → `server.js` line buffer → Redis `XADD market:ticks` → Node Engine `XREADGROUP` → in-memory rolling stats + AST eval → Redis `PUBLISH alerts:triggered` → Gateway dedicated subscriber → single pre-encoded RFC 6455 frame broadcast over `:8080`. Postgres batch persistence and LLM compilation are both deliberately **off** this hot path.
+2. **How do you test an LLM-powered feature reliably in CI without flaky API calls or costs?**
+   Put the LLM behind a tiny provider interface (`complete(system, user) -> str`), run all CI unit/contract/API tests against a deterministic `FakeProvider` plus sequence stubs for repair/timeout/error paths, and keep a seed eval dataset (`fixtures/nl_rules.json`) for benchmarking real models separately.
+
+### 5. Known limitations
+- **No automated Postgres persistence for anomaly alerts** (published to WebSocket only).
+- **No live real-LLM eval run yet** (Phase 3 verified deterministically with `LLM_PROVIDER=fake`; real `anthropic`/`gemini` providers require `LLM_API_KEY` and `LLM_MODEL`).
+- **No Docker execution on this host** (`docker compose up -d` is ready for Docker hosts; local verification used Homebrew `redis-server`).
+
+
 
 
 
