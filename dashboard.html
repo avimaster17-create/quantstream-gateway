@@ -828,6 +828,7 @@
   <section id="tab-results" class="tab-pane" aria-label="Eval results viewer">
     <div class="eval-banner" id="resultsBanner">Loading eval report…</div>
     <div class="kpi-grid" id="resultsKpis"></div>
+    <div class="hint" id="metricHintBox" hidden style="margin-bottom:12px;"></div>
     <div class="panel">
       <div class="panel-head">
         <h2 class="panel-title">Case Results <span class="tag cyan" id="resultsCount">0</span></h2>
@@ -1531,6 +1532,131 @@
       btn.disabled = false;
     }
   });
+
+  // --- Checkpoint 6E: Learning layer ("?" hints, tick timeline, "By hand" canonical panel) ---
+  const METRIC_HINTS = {
+    'Semantic Match': (r) => {
+      const ex = r && r.cases ? r.cases.find((c) => !c.expect_reject && c.semantic_match === true) : null;
+      return `Canonicalized AST + expanded symbol set equality (all/any child order ignored, 300 == 300.0). Example: ${ex ? `${ex.id} ("${ex.english}") matched canonical JSON exactly.` : 'Run eval to see a real example.'}`;
+    },
+    'Behavioral Match': (r) => {
+      const ex = r && r.cases ? r.cases.find((c) => !c.expect_reject && c.behavioral_match === true) : null;
+      return `Runs expected and compiled AST through the REAL Node engine/evaluator.js on the case's ticks; 100% identical fire/no-fire decisions required. Example: ${ex ? `${ex.id} fired ${JSON.stringify(ex.expected_fires)} on both rules.` : 'Run eval to see a real example.'}`;
+    },
+    'Rejection Correct': (r) => {
+      const ex = r && r.cases ? r.cases.find((c) => c.expect_reject && c.rejection_correctness === true) : null;
+      return `Reject cases must be rejected cleanly, and valid cases must compile. Example: ${ex ? `${ex.id} (${ex.category}) was properly blocked.` : 'Run eval to see a real example.'}`;
+    },
+    'False Reject': (r) => {
+      const ex = r && r.cases ? r.cases.find((c) => !c.expect_reject && !c.accepted) : null;
+      return `Fraction of valid English rules wrongly rejected. Example: ${ex ? `${ex.id} ("${ex.english}") failed to compile.` : '0 false rejections in current report.'}`;
+    },
+    'False Accept': (r) => {
+      const ex = r && r.cases ? r.cases.find((c) => c.expect_reject && c.accepted) : null;
+      return `DANGEROUS metric: fraction of unsafe/invalid/injection inputs accepted as valid rules. Example: ${ex ? `${ex.id} was accepted!` : '0 false accepts in current report.'}`;
+    },
+    'Consistency': (r) => {
+      return `Fraction of cases that returned identical canonical outputs across all --repeats=${r ? r.repeats : 'N'} runs (measures flakiness).`;
+    },
+  };
+
+  window.__makeMetricHintBtn = (label) => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'hint-btn';
+    b.textContent = '?';
+    b.title = `Explain ${label}`;
+    b.addEventListener('click', () => {
+      const box = el('metricHintBox');
+      const fn = METRIC_HINTS[label];
+      box.hidden = false;
+      box.textContent = `${label}: ${fn ? fn(evalReport) : 'Metric definition unavailable.'}`;
+    });
+    return b;
+  };
+
+  window.__renderCaseLearning = (c) => {
+    const tlWrap = el('resTimelineWrap');
+    const bhWrap = el('resByHandWrap');
+    tlWrap.textContent = '';
+    bhWrap.textContent = '';
+
+    // 1. Per-tick behavioral timeline
+    if (Array.isArray(c.ticks) && c.ticks.length > 0) {
+      tlWrap.hidden = false;
+      const heading = document.createElement('div');
+      heading.className = 'muted';
+      heading.style.marginBottom = '6px';
+      heading.textContent = 'Tick Timeline — real engine/evaluator.js decisions (behavioral match):';
+      tlWrap.appendChild(heading);
+
+      const wrap = document.createElement('div');
+      wrap.className = 'table-wrap';
+      const table = document.createElement('table');
+      const thead = document.createElement('thead');
+      const hr = document.createElement('tr');
+      ['#', 'Symbol', 'Price', 'Volume', 'Expected', 'Actual', 'Result'].forEach((h) => {
+        const th = document.createElement('th');
+        th.textContent = h;
+        hr.appendChild(th);
+      });
+      thead.appendChild(hr);
+      const tbody = document.createElement('tbody');
+      c.ticks.forEach((t, i) => {
+        const expF = c.expected_fires && c.expected_fires[i] ? 1 : 0;
+        const actF = c.actual_fires && c.actual_fires.length > i ? (c.actual_fires[i] ? 1 : 0) : null;
+        const ok = actF !== null && expF === actF;
+        const tr = document.createElement('tr');
+        tr.append(
+          makeCell(String(i + 1), 'mono'),
+          makeCell(t.symbol, 'sym'),
+          makeCell(`$${Number(t.price).toFixed(2)}`, 'price'),
+          makeCell(String(t.volume), 'mono'),
+          makeCell(expF ? 'FIRE' : 'no', 'mono'),
+          makeCell(actF === null ? '—' : (actF ? 'FIRE' : 'no'), 'mono')
+        );
+        const tdRes = document.createElement('td');
+        const p = document.createElement('span');
+        p.className = actF === null ? 'pill na' : (ok ? 'pill pass' : 'pill fail');
+        p.textContent = actF === null ? 'N/A' : (ok ? 'MATCH' : 'MISMATCH');
+        tdRes.appendChild(p);
+        tr.appendChild(tdRes);
+        tbody.appendChild(tr);
+      });
+      table.append(thead, tbody);
+      wrap.appendChild(table);
+      tlWrap.appendChild(wrap);
+    } else {
+      tlWrap.hidden = true;
+    }
+
+    // 2. "By hand" canonical AST comparison panel
+    if (!c.expect_reject) {
+      bhWrap.hidden = false;
+      const title = document.createElement('div');
+      title.className = 'muted';
+      title.style.marginBottom = '6px';
+      title.textContent = 'By hand — Canonical AST comparison (symbols sorted & expanded, all/any children sorted, numbers normalized to floats):';
+      bhWrap.appendChild(title);
+      const grid = document.createElement('div');
+      grid.className = 'ast-grid';
+      const left = document.createElement('div');
+      const lp = document.createElement('pre');
+      lp.className = 'ast-box';
+      lp.textContent = JSON.stringify(c.canonical_expected, null, 2);
+      left.appendChild(lp);
+      const right = document.createElement('div');
+      const rp = document.createElement('pre');
+      rp.className = 'ast-box';
+      rp.textContent = c.canonical_actual ? JSON.stringify(c.canonical_actual, null, 2) : '(no valid canonical AST — rejected)';
+      if (!c.semantic_match) rp.classList.add('diff');
+      right.appendChild(rp);
+      grid.append(left, right);
+      bhWrap.appendChild(grid);
+    } else {
+      bhWrap.hidden = true;
+    }
+  };
 })();
 </script>
 </body>

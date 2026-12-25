@@ -789,6 +789,32 @@ We added the **Compiler Tester** tab to `dashboard.html` with `5` normal and `5`
 ### 4. Known limitations
 - **In-memory per-IP rate limit**: Resets on Gateway restart and is single-process (use edge rate limiting at Caddy/Cloudflare in production).
 
+## Checkpoint 6E: Learning Layer & `docs/EVAL_GUIDE.md`
+
+### 1. What was built
+We added `?` hint buttons on every metric KPI card in the `Results` tab (showing plain-English definitions plus a worked example pulled from a real case in `latest_report.json`).
+We added a per-tick **Tick Timeline** (`Expected` vs `Actual` vs `MATCH`/`MISMATCH`) and a **By hand** canonical AST comparison panel inside the `Results` tab detail view (strictly `textContent`).
+We wrote `docs/EVAL_GUIDE.md` covering hand-scoring 5 cases on paper, Google AI Studio setup for Gemini, `dev` vs held-out `test` discipline, and `8` crisp interview questions with model answers.
+
+### 2. Worked example: making behavioral match visible
+When you click **`c01`** in the `Results` tab:
+- Tick 1 (`AAPL`, `$190.00`, `1000`): Expected `no` | Actual `no` | `MATCH` (first tick derived fields are `null`).
+- Tick 2 (`AAPL`, `$190.00`, `1000`): Expected `no` | Actual `no` | `MATCH`.
+- Tick 3 (`AAPL`, `$185.00`, `5000`): Expected `FIRE` | Actual `FIRE` | `MATCH` (`+400%` volume, `-2.63%` price).
+- Tick 4 (`AAPL`, `$195.00`, `12000`): Expected `no` | Actual `no` | `MATCH` (price rose).
+
+### 3. What breaks if I remove or change X?
+1. **What if I omit the Tick Timeline and show only `behavioral_match: FAIL`?**
+   Learners can't see *which* tick disagreed (e.g., an off-by-one `>` vs `>=` boundary or forgetting first-tick `null` behavior).
+2. **What if I use `innerHTML` for metric hints that interpolate `ex.english`?**
+   Any HTML/JS inside a dataset prompt or injection test would execute in the dashboard.
+3. **What if I skip hand-scoring a few cases on paper?**
+   You can end up trusting automated metrics you don't actually understand well enough to debug or explain in an interview.
+
+### 4. Known limitations
+- **No real Gemini run yet**: Run `evals/run_eval.py --provider gemini` once you create a free Google AI Studio key and set `GEMINI_API_KEY` + `GEMINI_MODEL`.
+
+
 
 
 
