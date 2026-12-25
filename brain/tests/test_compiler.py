@@ -167,6 +167,30 @@ async def test_redis_store_list_and_delete() -> None:
 
 
 @pytest.mark.asyncio
+async def test_redis_outage_returns_503_on_rules_endpoints() -> None:
+    from redis.exceptions import ConnectionError as RedisConnectionError
+
+    class BrokenRedis:
+        async def hset(self, key: str, field: str, value: str) -> int:
+            raise RedisConnectionError("redis down")
+
+        async def hgetall(self, key: str) -> dict[str, str]:
+            raise RedisConnectionError("redis down")
+
+        async def hdel(self, key: str, field: str) -> int:
+            raise RedisConnectionError("redis down")
+
+    async with await _make_client(FakeProvider(), BrokenRedis()) as client:
+        r_list = await client.get("/rules")
+        r_create = await client.post("/rules", json={"text": "Alert when NVDA drops below 120"})
+        r_del = await client.delete("/rules/some-id")
+
+    assert r_list.status_code == 503
+    assert r_create.status_code == 503
+    assert r_del.status_code == 503
+
+
+@pytest.mark.asyncio
 async def test_ten_nl_eval_seed_fixtures() -> None:
     cases = json.loads(NL_FIXTURES_PATH.read_text(encoding="utf-8"))["cases"]
     assert len(cases) == 10

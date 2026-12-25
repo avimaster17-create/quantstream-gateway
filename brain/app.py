@@ -7,6 +7,7 @@ import os
 from typing import Any
 
 import redis.asyncio as aioredis
+from redis.exceptions import RedisError
 import uvicorn
 from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel
@@ -58,12 +59,18 @@ def create_app(provider: LLMProvider | None = None, redis_client: Any = None) ->
     async def compile_and_store(body: CompileRequest) -> dict[str, Any]:
         result = await _run_compile(body.text)
         rule = result["rule"]
-        await redis_conn.hset(RULES_HASH_KEY, rule["id"], json.dumps(rule))
+        try:
+            await redis_conn.hset(RULES_HASH_KEY, rule["id"], json.dumps(rule))
+        except RedisError as exc:
+            raise HTTPException(status_code=503, detail={"error": "Redis unavailable"}) from exc
         return {**result, "stored": True}
 
     @app.get("/rules")
     async def list_rules() -> dict[str, Any]:
-        raw = await redis_conn.hgetall(RULES_HASH_KEY)
+        try:
+            raw = await redis_conn.hgetall(RULES_HASH_KEY)
+        except RedisError as exc:
+            raise HTTPException(status_code=503, detail={"error": "Redis unavailable"}) from exc
         rules: list[dict[str, Any]] = []
         for rule_id, value in raw.items():
             try:
@@ -74,7 +81,10 @@ def create_app(provider: LLMProvider | None = None, redis_client: Any = None) ->
 
     @app.delete("/rules/{rule_id}")
     async def delete_rule(rule_id: str) -> dict[str, Any]:
-        removed = await redis_conn.hdel(RULES_HASH_KEY, rule_id)
+        try:
+            removed = await redis_conn.hdel(RULES_HASH_KEY, rule_id)
+        except RedisError as exc:
+            raise HTTPException(status_code=503, detail={"error": "Redis unavailable"}) from exc
         if not removed:
             raise HTTPException(status_code=404, detail={"error": f'Rule "{rule_id}" not found'})
         return {"deleted": True, "id": rule_id}
