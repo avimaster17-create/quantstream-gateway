@@ -271,6 +271,39 @@ Suppose `AAPL` has a rolling average volume of `1000` and price `190.00`:
 - **Clock skew assumption**: `Date.now() - alert.tick_ts` assumes producer and engine share the same clock (true on one host; in distributed systems, use monotonic clocks or synchronized NTP plus per-hop timestamps).
 - **Unbounded latency array per 5s window**: At extreme alert rates, storing every sample in memory for exact sorting should be replaced with a histogram (e.g., HDR histogram).
 
+## Checkpoint 3A: Rule Contract & Dual Validators
+
+### 1. What was built
+We documented the single-source-of-truth rule contract in `docs/rule-schema.md` and added `fixtures/rules.json` with `13` valid and `14` invalid test cases.
+We implemented `brain/validator.py` mirroring `engine/rules.js` exactly (depth `<= 5`, leaves `<= 20`, allowed fields/ops, strict key sets, finite numbers).
+Both validators now enforce the server-side symbol universe (`AAPL`, `NVDA`, `MSFT`, `TSLA`), while `brain/validator.py` also expands groups like `"tech"` server-side so the LLM never controls authorized tickers.
+Both `test/contract.test.js` (Node) and `brain/tests/test_validator.py` (Python) execute the exact same `fixtures/rules.json` suite.
+
+### 2. Worked example: why Python needs explicit `bool` exclusion
+In Python, `bool` is a subclass of `int`:
+- `isinstance(True, (int, float))` returns `True`!
+- Without `and not isinstance(value, bool)`, a rule with `{"field": "price", "op": ">", "value": true}` or `"cooldown_ms": false` would **pass** `brain/validator.py` while **failing** `engine/rules.js`.
+- Checking `fixtures/rules.json` cases `bool-value` and `bool-cooldown` in both runtimes catches this cross-language drift immediately.
+
+### 3. What breaks if I remove or change X?
+1. **What if Node and Python have separate hand-written test cases instead of `fixtures/rules.json`?**
+   Validators silently drift over time — Brain accepts a rule that the Node engine skips (or vice versa), creating mysterious "rule disappeared" bugs.
+2. **What if I let the LLM expand `"tech"` into ticker symbols instead of doing it server-side?**
+   The LLM might hallucinate `GOOG`, `META`, or an unsupported ticker, or silently omit `MSFT`. Server-side lookup makes group expansion deterministic and auditable.
+3. **What if I drop the unexpected-key check on rule/leaf objects?**
+   Extra keys like `"exec": "..."` or `"window": 5` would slip through validation and confuse downstream consumers (or silently get ignored, misleading users into thinking `"window": 5` took effect).
+
+### 4. Interview questions & model answers
+1. **How do you prevent contract drift between a Python service and a Node worker sharing data through Redis?**
+   Define one language-agnostic spec (`docs/rule-schema.md`) plus shared JSON fixtures (`fixtures/rules.json`), and run both validators against those exact fixtures in CI.
+2. **Why enforce strict key allow-lists on JSON AST nodes produced by an LLM?**
+   Fail-closed validation prevents prompt-injected or hallucinated fields from being silently stored or misinterpreted. Anything not explicitly supported is rejected with a clear error message that the repair loop can fix.
+
+### 5. Known limitations
+- **Duplicated validator code**: Node and Python each maintain their own small validator (kept readable with zero codegen); the shared fixture suite guards parity.
+- **Static symbol universe**: Adding a new stock requires updating `SYMBOL_UNIVERSE` in both `engine/rules.js` and `brain/validator.py` (in production, load from config/DB).
+
+
 
 
 

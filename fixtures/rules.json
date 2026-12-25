@@ -1,0 +1,392 @@
+{
+  "cases": [
+    {
+      "name": "valid: tech volume spike and price drop",
+      "expected": true,
+      "rule": {
+        "id": "tech-vol-spike",
+        "name": "Tech volume spike with price drop",
+        "symbols": ["AAPL", "NVDA", "MSFT", "TSLA"],
+        "cooldown_ms": 5000,
+        "when": {
+          "all": [
+            { "field": "volume_change_pct", "op": ">", "value": 300 },
+            { "field": "price_change_pct", "op": "<", "value": 0 }
+          ]
+        }
+      }
+    },
+    {
+      "name": "valid: simple price greater than",
+      "expected": true,
+      "rule": {
+        "id": "aapl-above-200",
+        "name": "AAPL above 200",
+        "symbols": ["AAPL"],
+        "cooldown_ms": 1000,
+        "when": { "field": "price", "op": ">", "value": 200 }
+      }
+    },
+    {
+      "name": "valid: price greater than or equal",
+      "expected": true,
+      "rule": {
+        "id": "msft-gte-420",
+        "name": "MSFT at or above 420",
+        "symbols": ["MSFT"],
+        "cooldown_ms": 0,
+        "when": { "field": "price", "op": ">=", "value": 420 }
+      }
+    },
+    {
+      "name": "valid: price less than",
+      "expected": true,
+      "rule": {
+        "id": "tsla-below-240",
+        "name": "TSLA below 240",
+        "symbols": ["TSLA"],
+        "cooldown_ms": 2500,
+        "when": { "field": "price", "op": "<", "value": 240 }
+      }
+    },
+    {
+      "name": "valid: price less than or equal",
+      "expected": true,
+      "rule": {
+        "id": "nvda-lte-130",
+        "name": "NVDA at or below 130",
+        "symbols": ["NVDA"],
+        "cooldown_ms": 3000,
+        "when": { "field": "price", "op": "<=", "value": 130.5 }
+      }
+    },
+    {
+      "name": "valid: volume equal",
+      "expected": true,
+      "rule": {
+        "id": "vol-eq-1000",
+        "name": "Volume exact 1000",
+        "symbols": ["AAPL", "MSFT"],
+        "cooldown_ms": 500,
+        "when": { "field": "volume", "op": "==", "value": 1000 }
+      }
+    },
+    {
+      "name": "valid: volume not equal",
+      "expected": true,
+      "rule": {
+        "id": "vol-ne-0",
+        "name": "Non-zero volume",
+        "symbols": ["TSLA"],
+        "cooldown_ms": 500,
+        "when": { "field": "volume", "op": "!=", "value": 0 }
+      }
+    },
+    {
+      "name": "valid: any combinator",
+      "expected": true,
+      "rule": {
+        "id": "nvda-big-move",
+        "name": "NVDA big move",
+        "symbols": ["NVDA"],
+        "cooldown_ms": 10000,
+        "when": {
+          "any": [
+            { "field": "price_change_pct", "op": "<=", "value": -2.5 },
+            { "field": "price_change_pct", "op": ">=", "value": 2.5 }
+          ]
+        }
+      }
+    },
+    {
+      "name": "valid: not combinator",
+      "expected": true,
+      "rule": {
+        "id": "not-flat",
+        "name": "Not flat price",
+        "symbols": ["AAPL"],
+        "cooldown_ms": 1000,
+        "when": {
+          "not": { "field": "price_change_pct", "op": "==", "value": 0 }
+        }
+      }
+    },
+    {
+      "name": "valid: nested all/any/not at depth 4",
+      "expected": true,
+      "rule": {
+        "id": "nested-valid",
+        "name": "Nested valid rule",
+        "symbols": ["AAPL", "NVDA"],
+        "cooldown_ms": 4000,
+        "when": {
+          "all": [
+            { "field": "volume", "op": ">", "value": 500 },
+            {
+              "any": [
+                { "field": "price_change_pct", "op": "<", "value": -1 },
+                { "not": { "field": "volume_change_pct", "op": "<", "value": 200 } }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "valid: exact depth limit 5",
+      "expected": true,
+      "rule": {
+        "id": "depth-5",
+        "name": "Depth 5 exact",
+        "symbols": ["MSFT"],
+        "cooldown_ms": 1000,
+        "when": {
+          "not": {
+            "not": {
+              "not": {
+                "not": { "field": "price", "op": ">", "value": 100 }
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "valid: exact leaf limit 20",
+      "expected": true,
+      "rule": {
+        "id": "leaves-20",
+        "name": "Twenty leaves exact",
+        "symbols": ["AAPL"],
+        "cooldown_ms": 1000,
+        "when": {
+          "any": [
+            { "field": "price", "op": ">", "value": 1 },
+            { "field": "price", "op": ">", "value": 2 },
+            { "field": "price", "op": ">", "value": 3 },
+            { "field": "price", "op": ">", "value": 4 },
+            { "field": "price", "op": ">", "value": 5 },
+            { "field": "price", "op": ">", "value": 6 },
+            { "field": "price", "op": ">", "value": 7 },
+            { "field": "price", "op": ">", "value": 8 },
+            { "field": "price", "op": ">", "value": 9 },
+            { "field": "price", "op": ">", "value": 10 },
+            { "field": "price", "op": ">", "value": 11 },
+            { "field": "price", "op": ">", "value": 12 },
+            { "field": "price", "op": ">", "value": 13 },
+            { "field": "price", "op": ">", "value": 14 },
+            { "field": "price", "op": ">", "value": 15 },
+            { "field": "price", "op": ">", "value": 16 },
+            { "field": "price", "op": ">", "value": 17 },
+            { "field": "price", "op": ">", "value": 18 },
+            { "field": "price", "op": ">", "value": 19 },
+            { "field": "price", "op": ">", "value": 20 }
+          ]
+        }
+      }
+    },
+    {
+      "name": "valid: negative float cooldown zero",
+      "expected": true,
+      "rule": {
+        "id": "drop-5-pct",
+        "name": "Drop 5 percent",
+        "symbols": ["TSLA", "NVDA"],
+        "cooldown_ms": 0,
+        "when": { "field": "price_change_pct", "op": "<=", "value": -5.25 }
+      }
+    },
+    {
+      "name": "invalid: unknown field",
+      "expected": false,
+      "rule": {
+        "id": "bad-field",
+        "name": "Bad field",
+        "symbols": ["AAPL"],
+        "cooldown_ms": 1000,
+        "when": { "field": "rsi_14", "op": ">", "value": 70 }
+      }
+    },
+    {
+      "name": "invalid: unknown operator",
+      "expected": false,
+      "rule": {
+        "id": "bad-op",
+        "name": "Bad operator",
+        "symbols": ["AAPL"],
+        "cooldown_ms": 1000,
+        "when": { "field": "price", "op": "===", "value": 100 }
+      }
+    },
+    {
+      "name": "invalid: exceeds max depth 5 (depth 6)",
+      "expected": false,
+      "rule": {
+        "id": "too-deep",
+        "name": "Too deep",
+        "symbols": ["AAPL"],
+        "cooldown_ms": 1000,
+        "when": {
+          "not": {
+            "not": {
+              "not": {
+                "not": {
+                  "not": { "field": "price", "op": ">", "value": 100 }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "invalid: exceeds max leaves 20 (21 leaves)",
+      "expected": false,
+      "rule": {
+        "id": "too-many-leaves",
+        "name": "Too many leaves",
+        "symbols": ["AAPL"],
+        "cooldown_ms": 1000,
+        "when": {
+          "any": [
+            { "field": "price", "op": ">", "value": 1 },
+            { "field": "price", "op": ">", "value": 2 },
+            { "field": "price", "op": ">", "value": 3 },
+            { "field": "price", "op": ">", "value": 4 },
+            { "field": "price", "op": ">", "value": 5 },
+            { "field": "price", "op": ">", "value": 6 },
+            { "field": "price", "op": ">", "value": 7 },
+            { "field": "price", "op": ">", "value": 8 },
+            { "field": "price", "op": ">", "value": 9 },
+            { "field": "price", "op": ">", "value": 10 },
+            { "field": "price", "op": ">", "value": 11 },
+            { "field": "price", "op": ">", "value": 12 },
+            { "field": "price", "op": ">", "value": 13 },
+            { "field": "price", "op": ">", "value": 14 },
+            { "field": "price", "op": ">", "value": 15 },
+            { "field": "price", "op": ">", "value": 16 },
+            { "field": "price", "op": ">", "value": 17 },
+            { "field": "price", "op": ">", "value": 18 },
+            { "field": "price", "op": ">", "value": 19 },
+            { "field": "price", "op": ">", "value": 20 },
+            { "field": "price", "op": ">", "value": 21 }
+          ]
+        }
+      }
+    },
+    {
+      "name": "invalid: symbol not in universe",
+      "expected": false,
+      "rule": {
+        "id": "unknown-sym",
+        "name": "Unknown symbol",
+        "symbols": ["GOOG"],
+        "cooldown_ms": 1000,
+        "when": { "field": "price", "op": ">", "value": 100 }
+      }
+    },
+    {
+      "name": "invalid: string leaf value",
+      "expected": false,
+      "rule": {
+        "id": "str-value",
+        "name": "String value",
+        "symbols": ["AAPL"],
+        "cooldown_ms": 1000,
+        "when": { "field": "price", "op": ">", "value": "100" }
+      }
+    },
+    {
+      "name": "invalid: boolean leaf value",
+      "expected": false,
+      "rule": {
+        "id": "bool-value",
+        "name": "Boolean value",
+        "symbols": ["AAPL"],
+        "cooldown_ms": 1000,
+        "when": { "field": "price", "op": ">", "value": true }
+      }
+    },
+    {
+      "name": "invalid: negative cooldown_ms",
+      "expected": false,
+      "rule": {
+        "id": "neg-cooldown",
+        "name": "Negative cooldown",
+        "symbols": ["AAPL"],
+        "cooldown_ms": -100,
+        "when": { "field": "price", "op": ">", "value": 100 }
+      }
+    },
+    {
+      "name": "invalid: boolean cooldown_ms",
+      "expected": false,
+      "rule": {
+        "id": "bool-cooldown",
+        "name": "Boolean cooldown",
+        "symbols": ["AAPL"],
+        "cooldown_ms": false,
+        "when": { "field": "price", "op": ">", "value": 100 }
+      }
+    },
+    {
+      "name": "invalid: extra top-level key",
+      "expected": false,
+      "rule": {
+        "id": "extra-top",
+        "name": "Extra top key",
+        "symbols": ["AAPL"],
+        "cooldown_ms": 1000,
+        "exec": "rm -rf /",
+        "when": { "field": "price", "op": ">", "value": 100 }
+      }
+    },
+    {
+      "name": "invalid: extra key on leaf",
+      "expected": false,
+      "rule": {
+        "id": "extra-leaf",
+        "name": "Extra leaf key",
+        "symbols": ["AAPL"],
+        "cooldown_ms": 1000,
+        "when": { "field": "price", "op": ">", "value": 100, "window": 5 }
+      }
+    },
+    {
+      "name": "invalid: empty all combinator",
+      "expected": false,
+      "rule": {
+        "id": "empty-all",
+        "name": "Empty all",
+        "symbols": ["AAPL"],
+        "cooldown_ms": 1000,
+        "when": { "all": [] }
+      }
+    },
+    {
+      "name": "invalid: mixed combinators",
+      "expected": false,
+      "rule": {
+        "id": "mixed-comb",
+        "name": "Mixed combinators",
+        "symbols": ["AAPL"],
+        "cooldown_ms": 1000,
+        "when": {
+          "all": [{ "field": "price", "op": ">", "value": 100 }],
+          "any": [{ "field": "volume", "op": ">", "value": 500 }]
+        }
+      }
+    },
+    {
+      "name": "invalid: empty symbols array",
+      "expected": false,
+      "rule": {
+        "id": "empty-syms",
+        "name": "Empty symbols",
+        "symbols": [],
+        "cooldown_ms": 1000,
+        "when": { "field": "price", "op": ">", "value": 100 }
+      }
+    }
+  ]
+}

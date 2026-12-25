@@ -2,6 +2,8 @@
 
 const ALLOWED_FIELDS = new Set(['price', 'volume', 'price_change_pct', 'volume_change_pct']);
 const ALLOWED_OPS = new Set(['>', '>=', '<', '<=', '==', '!=']);
+const SYMBOL_UNIVERSE = new Set(['AAPL', 'NVDA', 'MSFT', 'TSLA']);
+const ALLOWED_RULE_KEYS = new Set(['id', 'name', 'symbols', 'cooldown_ms', 'when']);
 const MAX_DEPTH = 5;
 const MAX_LEAVES = 20;
 
@@ -90,6 +92,12 @@ function validateRule(rule) {
         return { ok: false, errors: ['rule: must be an object'] };
     }
 
+    for (const key of Object.keys(rule)) {
+        if (!ALLOWED_RULE_KEYS.has(key)) {
+            errors.push(`${key}: unexpected top-level property`);
+        }
+    }
+
     if (typeof rule.id !== 'string' || rule.id.trim().length === 0) {
         errors.push('id: must be a non-empty string');
     }
@@ -102,6 +110,8 @@ function validateRule(rule) {
         rule.symbols.forEach((sym, i) => {
             if (typeof sym !== 'string' || sym.trim().length === 0) {
                 errors.push(`symbols[${i}]: must be a non-empty string`);
+            } else if (!SYMBOL_UNIVERSE.has(sym)) {
+                errors.push(`symbols[${i}]: symbol "${sym}" is not in allowed universe`);
             }
         });
     }
@@ -121,6 +131,7 @@ function validateRule(rule) {
 module.exports = {
     ALLOWED_FIELDS,
     ALLOWED_OPS,
+    SYMBOL_UNIVERSE,
     MAX_DEPTH,
     MAX_LEAVES,
     validateRule,
