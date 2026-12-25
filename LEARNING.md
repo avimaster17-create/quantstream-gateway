@@ -167,5 +167,40 @@ When `volumes.length` exceeds `20`, `shift()` drops the oldest volume so memory 
 - **Fixed window size**: `VOLUME_WINDOW = 20` is shared by all rules rather than configurable per rule.
 - **No string/boolean fields**: leaves support only numeric comparisons (`price`, `volume`, `price_change_pct`, `volume_change_pct`).
 
+## Checkpoint 2B: Consumer-Group Worker
+
+### 1. What was built
+We added `engine/engine.js`, a standalone Node worker that reads `market:ticks` using a Redis Stream consumer group (`ENGINE_GROUP=engine`, `ENGINE_CONSUMER=engine-1`).
+On startup it creates the group with `MKSTREAM` (ignoring `BUSYGROUP`), drains its own pending entries (`XREADGROUP ... 0`), and reclaims stale entries idle > `30s` from dead consumers (`XAUTOCLAIM`).
+It polls Redis hash `rules` every `2s`, validates each rule with `validateRule()`, updates per-symbol state, enforces per-`(rule, symbol)` cooldowns, and calls `XACK` **only after** processing finishes.
+`SIGINT` finishes the current batch and acks cleanly before closing Redis and exiting.
+
+### 2. Worked example: crash recovery with pending entries & `XAUTOCLAIM`
+1. Consumer `engine-1` calls `XREADGROUP ... >` and receives ticks `100-0` and `101-0`. Redis moves both into the group's **Pending Entries List (PEL)** owned by `engine-1`.
+2. `engine-1` processes & `XACK`s `100-0`, then crashes before acking `101-0`.
+3. **Same consumer restarts**: `drainPending()` runs `XREADGROUP ... 0` (meaning "give me MY unacked messages"). Redis returns `101-0`; `engine-1` processes and acks it.
+4. **Different consumer (`engine-2`) survives while `engine-1` stays dead**: after `30s`, `reclaimStale()` runs `XAUTOCLAIM market:ticks engine engine-2 30000 0-0 COUNT 100`. Redis transfers ownership of `101-0` to `engine-2`, which processes and acks it.
+5. Normal new ticks always come from `>` ("never delivered to any consumer in this group").
+
+### 3. What breaks if I remove or change X?
+1. **What if I `XACK` each entry before calling `processTick()`?**
+   If the process crashes or throws mid-evaluation, Redis already removed the tick from the PEL, so the alert is **permanently lost** (at-most-once instead of at-least-once delivery).
+2. **What if I remove the per-`(rule, symbol)` cooldown?**
+   During a sustained volume spike or heavy sell-off, every consecutive tick satisfies the rule and floods connected users with dozens of duplicate alerts for the same event.
+3. **What if I skip `drainPending()` and `XAUTOCLAIM`?**
+   Any tick delivered right before a crash sits orphaned in the PEL forever — neither the restarted worker nor another healthy worker ever retries it.
+
+### 4. Interview questions & model answers
+1. **What is the difference between `0`, `>`, and `$` in Redis Streams consumer groups?**
+   `$` in `XGROUP CREATE` means "start reading only new messages added after now." `>` in `XREADGROUP` fetches new messages never delivered to any consumer in the group. `0` in `XREADGROUP` replays *this consumer's* already-delivered but unacknowledged pending entries.
+2. **Why reload rules every 2 seconds instead of fetching `HGETALL rules` on every tick?**
+   At 1,000+ ticks/sec, reading Redis for rules per tick wastes network round-trips and latency. Caching validated rules in memory and polling every 2s keeps tick evaluation strictly local in RAM while still picking up new rules quickly.
+
+### 5. Known limitations
+- **In-memory cooldowns & windows**: Restarting the engine resets cooldowns and the 20-tick rolling volume baseline, so a restarted worker could re-fire an alert during replay.
+- **No poison-pill dead-letter queue**: Valid-shape ticks that repeatedly throw inside `onAlert` stay pending until fixed (only malformed tick fields are skipped and acked).
+- **Periodic `XAUTOCLAIM` only on startup**: A long-running healthy worker won't automatically reclaim entries from a sibling that dies later until restart.
+
+
 
 
