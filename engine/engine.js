@@ -235,11 +235,14 @@ async function runEngine() {
     const reloadTimer = setInterval(reloadRules, RULES_RELOAD_MS);
     let shuttingDown = false;
 
-    process.on('SIGINT', () => {
+    const requestShutdown = (sig) => {
         if (shuttingDown) return;
         shuttingDown = true;
-        console.log('SIGINT received — finishing current batch before exiting...');
-    });
+        console.log(`${sig} received — finishing current batch before exiting...`);
+    };
+
+    process.on('SIGINT', () => requestShutdown('SIGINT'));
+    process.on('SIGTERM', () => requestShutdown('SIGTERM'));
 
     await drainPending(redis, ENGINE_GROUP, ENGINE_CONSUMER, processor, metrics);
     await reclaimStale(redis, ENGINE_GROUP, ENGINE_CONSUMER, processor, metrics);

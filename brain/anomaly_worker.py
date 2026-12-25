@@ -183,16 +183,17 @@ async def run_worker() -> None:
 
     loop = asyncio.get_running_loop()
 
-    def handle_sigint() -> None:
+    def handle_stop(sig_name: str) -> None:
         nonlocal shutting_down
         if not shutting_down:
             shutting_down = True
-            print("SIGINT received — finishing current batch before exiting...", flush=True)
+            print(f"{sig_name} received — finishing current batch before exiting...", flush=True)
 
-    try:
-        loop.add_signal_handler(signal.SIGINT, handle_sigint)
-    except NotImplementedError:
-        pass
+    for sig in (signal.SIGINT, signal.SIGTERM):
+        try:
+            loop.add_signal_handler(sig, handle_stop, sig.name)
+        except NotImplementedError:
+            pass
 
     await ensure_group(redis_conn, STREAM_KEY, ANOMALY_GROUP)
     print(

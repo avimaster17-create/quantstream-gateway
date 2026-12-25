@@ -1,20 +1,150 @@
 services:
   redis:
-    image: redis:7
-    ports:
-      - "6379:6379"
+    image: redis:7.4-alpine
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - redisdata:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    restart: unless-stopped
 
   postgres:
-    image: postgres:16
+    image: postgres:16.8-alpine
     environment:
-      POSTGRES_USER: quantstream
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-quantstream}
-      POSTGRES_DB: quantstream
-    ports:
-      - "5432:5432"
+      POSTGRES_USER: ${POSTGRES_USER:-quantstream}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+      POSTGRES_DB: ${POSTGRES_DB:-quantstream}
     volumes:
       - pgdata:/var/lib/postgresql/data
       - ./scripts/init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-quantstream} -d ${POSTGRES_DB:-quantstream}"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    restart: unless-stopped
+
+  # Only port 8080 is published to the host by default; all other ports stay internal.
+  gateway:
+    build:
+      context: .
+      dockerfile: Dockerfile.gateway
+    environment:
+      REDIS_URL: redis://redis:6379
+      GATEWAY_PORT: ${GATEWAY_PORT:-8080}
+      TICK_PORT: ${TICK_PORT:-8081}
+      DASHBOARD_ORIGIN: ${DASHBOARD_ORIGIN:-}
+    ports:
+      - "${GATEWAY_PORT:-8080}:8080"
+    depends_on:
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8080/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+    restart: unless-stopped
+
+  engine:
+    build:
+      context: .
+      dockerfile: Dockerfile.engine
+    environment:
+      REDIS_URL: redis://redis:6379
+      DATABASE_URL: postgres://${POSTGRES_USER:-quantstream}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@postgres:5432/${POSTGRES_DB:-quantstream}
+      ENGINE_GROUP: ${ENGINE_GROUP:-engine}
+      ENGINE_CONSUMER: ${ENGINE_CONSUMER:-engine-1}
+    depends_on:
+      redis:
+        condition: service_healthy
+      postgres:
+        condition: service_healthy
+    restart: unless-stopped
+
+  brain:
+    build:
+      context: .
+      dockerfile: Dockerfile.brain
+    command: ["python", "-m", "brain.app"]
+    environment:
+      REDIS_URL: redis://redis:6379
+      BRAIN_PORT: ${BRAIN_PORT:-8000}
+      LLM_PROVIDER: ${LLM_PROVIDER:-fake}
+      LLM_API_KEY: ${LLM_API_KEY:-}
+      LLM_MODEL: ${LLM_MODEL:-}
+    depends_on:
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=2)"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+    restart: unless-stopped
+
+  anomaly:
+    build:
+      context: .
+      dockerfile: Dockerfile.brain
+    command: ["python", "-m", "brain.anomaly_worker"]
+    environment:
+      REDIS_URL: redis://redis:6379
+      ANOMALY_GROUP: ${ANOMALY_GROUP:-anomaly}
+      ANOMALY_CONSUMER: ${ANOMALY_CONSUMER:-anomaly-1}
+      ANOMALY_Z_THRESHOLD: ${ANOMALY_Z_THRESHOLD:-4.0}
+      ANOMALY_COOLDOWN_MS: ${ANOMALY_COOLDOWN_MS:-10000}
+    depends_on:
+      redis:
+        condition: service_healthy
+    restart: unless-stopped
+
+  seed-rules:
+    profiles: ["demo"]
+    build:
+      context: .
+      dockerfile: Dockerfile.engine
+    command: ["node", "scripts/seed-rules.js"]
+    environment:
+      REDIS_URL: redis://redis:6379
+    depends_on:
+      redis:
+        condition: service_healthy
+    restart: "no"
+
+  simulator:
+    profiles: ["demo"]
+    build:
+      context: .
+      dockerfile: Dockerfile.engine
+    command: ["node", "simulator.js", "--spike"]
+    environment:
+      TICK_HOST: gateway
+      TICK_PORT: ${TICK_PORT:-8081}
+    depends_on:
+      gateway:
+        condition: service_healthy
+    restart: unless-stopped
+
+  tick-blaster:
+    profiles: ["loadtest"]
+    build:
+      context: .
+      dockerfile: Dockerfile.engine
+    volumes:
+      - ./loadtest:/app/loadtest:ro
+    command: ["node", "loadtest/tick-blaster.js"]
+    environment:
+      TICK_HOST: gateway
+      TICK_PORT: ${TICK_PORT:-8081}
+    depends_on:
+      gateway:
+        condition: service_healthy
+    restart: "no"
 
 volumes:
   pgdata:
+  redisdata:

@@ -2,6 +2,7 @@
 
 const net = require('net');
 
+const TICK_HOST = process.env.TICK_HOST || 'localhost';
 const TICK_PORT = Number(process.env.TICK_PORT) || 8081;
 const RECONNECT_DELAY_MS = 1000;
 const TICK_INTERVAL_MS = 100;
@@ -61,7 +62,7 @@ function nextTick(now = Date.now()) {
 }
 
 function connect() {
-    const socket = net.createConnection({ port: TICK_PORT, host: 'localhost' });
+    const socket = net.createConnection({ port: TICK_PORT, host: TICK_HOST });
     let timer = null;
     let reconnecting = false;
 

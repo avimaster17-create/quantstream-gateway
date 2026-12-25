@@ -1,0 +1,19 @@
+FROM python:3.12.9-slim-bookworm
+
+WORKDIR /app
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1
+
+# Install dependencies before copying app code for better layer caching.
+COPY brain/requirements.txt ./brain/requirements.txt
+RUN pip install --no-cache-dir -r brain/requirements.txt
+
+RUN useradd --create-home --shell /bin/sh app
+COPY --chown=app:app brain ./brain
+
+USER app
+EXPOSE 8000
+
+# Default runs the FastAPI Brain; compose overrides CMD for the anomaly worker.
+CMD ["python", "-m", "brain.app"]

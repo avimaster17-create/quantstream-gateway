@@ -363,6 +363,27 @@ if (require.main === module) {
     tickServer.listen(TICK_PORT, () => {
         console.log(`QuantStream tick ingestion listening on port ${TICK_PORT}...`);
     });
+
+    let shuttingDown = false;
+    const shutdown = async (sig) => {
+        if (shuttingDown) return;
+        shuttingDown = true;
+        console.log(`${sig} received — closing gateway gracefully...`);
+        const closeFrame = encodeClose(1001, 'Server shutting down');
+        for (const socket of clients) {
+            if (!socket.destroyed && socket.writable) {
+                try { socket.end(closeFrame); } catch (_) {}
+            }
+        }
+        clients.clear();
+        server.close();
+        tickServer.close();
+        await Promise.allSettled([subscriber.quit(), redis.quit()]);
+        process.exit(0);
+    };
+
+    process.on('SIGINT', () => void shutdown('SIGINT'));
+    process.on('SIGTERM', () => void shutdown('SIGTERM'));
 }
 
 module.exports = { parseRequest, makeAcceptKey, isValidTick, createTickServer, broadcast, clients };

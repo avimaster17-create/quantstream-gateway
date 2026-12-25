@@ -1,0 +1,18 @@
+# Local development override: binds internal ports strictly to 127.0.0.1.
+# Usage: docker compose -f docker-compose.yml -f docker-compose.dev.yml up --build
+services:
+  redis:
+    ports:
+      - "127.0.0.1:6379:6379"
+
+  postgres:
+    ports:
+      - "127.0.0.1:5432:5432"
+
+  gateway:
+    ports:
+      - "127.0.0.1:8081:8081"
+
+  brain:
+    ports:
+      - "127.0.0.1:8000:8000"

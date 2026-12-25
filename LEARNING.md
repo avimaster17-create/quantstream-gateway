@@ -408,6 +408,38 @@ We executed the full live pipeline end-to-end: English text → `POST /rules` �
 - **No live real-LLM eval run yet** (Phase 3 verified deterministically with `LLM_PROVIDER=fake`; real `anthropic`/`gemini` providers require `LLM_API_KEY` and `LLM_MODEL`).
 - **No Docker execution on this host** (`docker compose up -d` is ready for Docker hosts; local verification used Homebrew `redis-server`).
 
+## Checkpoint 4A: Containers & One-Command Startup
+
+### 1. What was built
+We added pinned, non-root, layer-cached Dockerfiles (`Dockerfile.gateway`, `Dockerfile.engine`, and shared `Dockerfile.brain` for both FastAPI and anomaly worker), plus `.dockerignore` and `.env.example`.
+`docker-compose.yml` wires `redis`, `postgres`, `gateway`, `engine`, `brain`, `anomaly`, plus `demo` and `loadtest` profiles with healthchecks, `depends_on` conditions, restart policies, and persistent volumes.
+By default **only port `8080`** is published to the host; `docker-compose.dev.yml` binds debug ports (`6379`, `5432`, `8000`, `8081`) strictly to `127.0.0.1`.
+All Node and Python processes now handle `SIGTERM` gracefully (send WebSocket close `1001`, finish current batch, `XACK`, flush Postgres, quit Redis).
+
+### 2. Worked example: Docker layer caching & non-root hardening
+In `Dockerfile.gateway`:
+1. `COPY package.json package-lock.json ./` → `RUN npm ci --omit=dev` runs in its own layer. Editing `server.js` reuses the cached `node_modules` layer instead of reinstalling packages.
+2. `USER node` drops root privileges inside the container — if a bug ever allowed file writes or code execution, the attacker cannot modify system binaries or act as uid `0`.
+3. `POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}` makes Compose fail fast rather than silently booting with a weak committed password.
+
+### 3. What breaks if I remove or change X?
+1. **What if I publish Redis (`6379:6379`) to `0.0.0.0` on a cloud VM?**
+   Redis has no authentication here. Bots scan port `6379` constantly — within minutes someone can read/wipe `market:ticks`, inject malicious rules, or attempt persistence exploits.
+2. **What if I omit `SIGTERM` handling in `engine/engine.js`?**
+   `docker compose stop` sends `SIGTERM` and waits 10s before `SIGKILL` — killing the worker mid-batch leaves un-flushed Postgres rows lost and unacked entries stuck in the PEL.
+3. **What if I copy the whole repo (`COPY . .`) before `npm ci` / `pip install`?**
+   Any 1-line edit to `README.md` or `server.js` invalidates the dependency install layer and slows every rebuild.
+
+### 4. Interview questions & model answers
+1. **Why use `depends_on: { condition: service_healthy }` instead of plain `depends_on`?**
+   Plain `depends_on` only waits for the container process to *start*, not for Redis/Postgres to accept connections. Healthchecks ensure dependents boot only once the service answers `PING` / `pg_isready`.
+2. **Why share one `Dockerfile.brain` image for both the FastAPI API and the anomaly worker?**
+   Both services use the exact same Python 3.12 runtime and dependencies; sharing one image cuts build time, disk usage, and CVE patch surface in half by overriding only `command`.
+
+### 5. Known limitations
+- **Docker CLI not installed on this Mac**: `docker compose up --build` and `docker compose --profile demo up` could not be executed locally here (files are ready for CI/Docker hosts; local SIGTERM/unit checks were verified directly).
+
+
 
 
 
