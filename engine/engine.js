@@ -199,8 +199,18 @@ async function reclaimStale(redis, group, consumer, processor, metrics) {
 
 async function runEngine() {
     const redis = new Redis(REDIS_URL);
+    let lastRedisWarnAt = 0;
+    let suppressedRedisWarns = 0;
     redis.on('error', (err) => {
-        console.warn('Engine Redis error:', err.message);
+        const now = Date.now();
+        if (now - lastRedisWarnAt >= 5000) {
+            const suffix = suppressedRedisWarns > 0 ? ` (+${suppressedRedisWarns} suppressed)` : '';
+            console.warn(`Engine Redis error: ${err.message}${suffix}`);
+            lastRedisWarnAt = now;
+            suppressedRedisWarns = 0;
+        } else {
+            suppressedRedisWarns += 1;
+        }
     });
 
     const pool = createPgPool(DATABASE_URL);

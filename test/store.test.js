@@ -63,3 +63,28 @@ test('alert store keeps failed batch for retry on Postgres outage', async () => 
     assert.equal(store.size(), 0);
     await store.close();
 });
+
+test('alert store rate-limits repeated Postgres error logs during outage', async () => {
+    const warnings = [];
+    const fakePool = {
+        query: async () => {
+            throw new Error('connection refused');
+        },
+        end: async () => {},
+    };
+    const store = createAlertStore(fakePool, {
+        batchSize: 10,
+        flushIntervalMs: 60000,
+        logErrorIntervalMs: 5000,
+        warn: (msg) => warnings.push(msg),
+    });
+
+    store.enqueue(makeAlert(1));
+    await store.flush();
+    await store.flush();
+    await store.flush();
+    await store.flush();
+
+    assert.equal(warnings.length, 1);
+    await store.close();
+});

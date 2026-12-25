@@ -394,7 +394,25 @@ function isValidTick(value) {
     );
 }
 
+function createRateLimitedWarn(intervalMs = 5000) {
+    const state = new Map();
+    return (key, message) => {
+        const now = Date.now();
+        const entry = state.get(key) || { lastAt: 0, suppressed: 0 };
+        if (now - entry.lastAt >= intervalMs) {
+            const suffix = entry.suppressed > 0 ? ` (+${entry.suppressed} suppressed)` : '';
+            console.warn(`${message}${suffix}`);
+            entry.lastAt = now;
+            entry.suppressed = 0;
+        } else {
+            entry.suppressed += 1;
+        }
+        state.set(key, entry);
+    };
+}
+
 function createTickServer(redis, metrics = gatewayMetrics) {
+    const warnLimited = createRateLimitedWarn(5000);
     return net.createServer((socket) => {
         let lineBuffer = '';
 
@@ -408,7 +426,7 @@ function createTickServer(redis, metrics = gatewayMetrics) {
             if (lineBuffer.length > MAX_TICK_LINE_BYTES) {
                 metrics.tickLinesInvalid += 1;
                 lineBuffer = '';
-                console.warn(`Closing tick socket: unterminated line exceeded ${MAX_TICK_LINE_BYTES} bytes`);
+                warnLimited('oversized-tail', `Closing tick socket: unterminated line exceeded ${MAX_TICK_LINE_BYTES} bytes`);
                 if (typeof socket.destroy === 'function') socket.destroy();
                 return;
             }
@@ -424,7 +442,7 @@ function createTickServer(redis, metrics = gatewayMetrics) {
 
                 if (trimmed.length > MAX_TICK_LINE_BYTES) {
                     metrics.tickLinesInvalid += 1;
-                    console.warn(`Dropped oversized tick line (>${MAX_TICK_LINE_BYTES} bytes)`);
+                    warnLimited('oversized-line', `Dropped oversized tick line (>${MAX_TICK_LINE_BYTES} bytes)`);
                     continue;
                 }
 
@@ -433,13 +451,13 @@ function createTickServer(redis, metrics = gatewayMetrics) {
                     tick = JSON.parse(trimmed);
                 } catch (err) {
                     metrics.tickLinesInvalid += 1;
-                    console.warn('Skipping invalid tick JSON:', trimmed);
+                    warnLimited('bad-json', `Skipping invalid tick JSON: ${trimmed.slice(0, 120)}`);
                     continue;
                 }
 
                 if (!isValidTick(tick)) {
                     metrics.tickLinesInvalid += 1;
-                    console.warn('Skipping malformed tick object:', trimmed);
+                    warnLimited('bad-tick', `Skipping malformed tick object: ${trimmed.slice(0, 120)}`);
                     continue;
                 }
 
@@ -465,21 +483,29 @@ function createTickServer(redis, metrics = gatewayMetrics) {
                         'volume', String(tick.volume),
                         'ts', String(tick.ts)
                     ).catch((err) => {
-                        console.warn('Failed to write tick to Redis:', err.message);
+                        warnLimited('redis-xadd', `Failed to write tick to Redis: ${err.message}`);
                     });
                 }
             }
 
             if (pipe && queued > 0) {
                 // Flush the chunk's ticks in one Redis pipeline to cut per-tick round-trip overhead.
-                pipe.exec().catch((err) => {
-                    console.warn('Failed to write tick batch to Redis:', err.message);
+                pipe.exec().then((results) => {
+                    if (!Array.isArray(results)) return;
+                    for (const [err] of results) {
+                        if (err) {
+                            warnLimited('redis-oom', `Failed to write tick to Redis: ${err.message}`);
+                            break;
+                        }
+                    }
+                }).catch((err) => {
+                    warnLimited('redis-batch', `Failed to write tick batch to Redis: ${err.message}`);
                 });
             }
         });
 
         socket.on('error', (err) => {
-            console.log('Tick socket error:', err.code || err.message);
+            warnLimited('tick-sock', `Tick socket error: ${err.code || err.message}`);
         });
     });
 }

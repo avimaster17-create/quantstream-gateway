@@ -33,10 +33,14 @@ function createAlertStore(pool, options = {}) {
     const flushIntervalMs = options.flushIntervalMs || FLUSH_INTERVAL_MS;
     const batchSize = options.batchSize || BATCH_SIZE;
     const maxQueueSize = options.maxQueueSize || MAX_QUEUE_SIZE;
+    const logErrorIntervalMs = options.logErrorIntervalMs || 5000;
+    const warn = options.warn || console.warn;
 
     let queue = [];
     let flushing = false;
     let closed = false;
+    let lastErrorLogAt = 0;
+    let suppressedErrors = 0;
 
     async function flush() {
         if (flushing || queue.length === 0) return;
@@ -48,13 +52,21 @@ function createAlertStore(pool, options = {}) {
         try {
             await pool.query(query.text, query.values);
         } catch (err) {
-            console.warn(`Postgres alert batch insert failed (${batch.length} rows); will retry:`, err.message);
+            const now = Date.now();
+            if (now - lastErrorLogAt >= logErrorIntervalMs) {
+                const suffix = suppressedErrors > 0 ? ` (+${suppressedErrors} suppressed)` : '';
+                warn(`Postgres alert batch insert failed (${batch.length} rows); will retry: ${err.message}${suffix}`);
+                lastErrorLogAt = now;
+                suppressedErrors = 0;
+            } else {
+                suppressedErrors += 1;
+            }
             // Put the failed batch back at the front so alerts are retried on the next flush.
             queue = batch.concat(queue);
             if (queue.length > maxQueueSize) {
                 const dropped = queue.length - maxQueueSize;
                 queue.splice(0, dropped);
-                console.warn(`Alert retry queue exceeded ${maxQueueSize}; dropped ${dropped} oldest rows`);
+                warn(`Alert retry queue exceeded ${maxQueueSize}; dropped ${dropped} oldest rows`);
             }
         } finally {
             flushing = false;
