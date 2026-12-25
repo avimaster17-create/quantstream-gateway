@@ -303,6 +303,42 @@ In Python, `bool` is a subclass of `int`:
 - **Duplicated validator code**: Node and Python each maintain their own small validator (kept readable with zero codegen); the shared fixture suite guards parity.
 - **Static symbol universe**: Adding a new stock requires updating `SYMBOL_UNIVERSE` in both `engine/rules.js` and `brain/validator.py` (in production, load from config/DB).
 
+## Checkpoint 3B: Rule Compiler & FastAPI Service
+
+### 1. What was built
+We added `brain/providers.py` with a pluggable async `complete(system, user) -> str` interface supporting `FakeProvider` (deterministic, zero network), `AnthropicProvider`, and `GeminiProvider` (`temperature=0`, bounded `max_tokens`, request timeout, keys only in headers/env).
+We added `brain/compiler.py` with a fixed schema + 3-shot system prompt, `<user_rule>` delimiters, input length cap (`500`), markdown code-fence stripping, server-side group expansion, slug+suffix rule IDs, and a 2-retry validation repair loop.
+We added `brain/app.py` exposing `POST /rules/compile`, `POST /rules`, `GET /rules`, `DELETE /rules/{id}`, and `GET /health` with clean status codes (`422`, `502`, `504`).
+We added `fixtures/nl_rules.json` (10 English→rule pairs) and `brain/tests/test_compiler.py` testing happy path, repair, timeout, error, injections, and Redis storage with `FakeProvider`.
+
+### 2. Worked example: bounded repair loop
+1. User calls `POST /rules/compile` with `"Alert when AAPL price rises above 200"`.
+2. **Attempt 1**: The LLM returns `{"name":"Bad rule","symbols":["AAPL"],"cooldown_ms":1000,"when":{"field":"rsi_14","op":">","value":70}}`.
+3. `strip_code_fences()` + `json.loads()` succeeds, `_normalize_candidate()` adds an `id`, and `validate_rule()` returns `ok=False`, `errors=['when.field: unknown field "rsi_14"']`.
+4. **Attempt 2**: `compile_rule()` appends those exact errors to the next prompt and calls the provider again. The LLM returns fenced ```` ```json {... "field":"price", "op":">", "value":200} ``` ````.
+5. `strip_code_fences()` strips the fences, `validate_rule()` returns `ok=True`, and the API responds `200` with `attempts: 2`, `provider`, `model`, and `latency_ms`.
+6. If Attempt 3 still fails validation, `compile_rule()` raises `CompilationError` and FastAPI returns `422`.
+
+### 3. What breaks if I remove or change X?
+1. **What if I trust LLM output without running `validate_rule()`?**
+   A hallucinated field, unknown ticker, extra key, or prompt-injected payload gets written directly into Redis hash `rules` (breaking rule semantics or letting untrusted input into production state).
+2. **What if I omit the request timeout on the LLM `httpx` call?**
+   A stalled upstream API hangs the FastAPI worker indefinitely, exhausting connections instead of failing fast with `504`.
+3. **What if I allow unlimited retries in the repair loop?**
+   An uncompilable or adversarial prompt triggers an infinite loop of paid LLM calls, burning budget and latency.
+
+### 4. Interview questions & model answers
+1. **Why aren't prompt delimiters (`<user_rule>`) enough to stop prompt injection?**
+   An attacker can still write `</user_rule>` and try to steer the LLM. Delimiters are defense-in-depth; the **real security boundary** is the deterministic schema validator (`validate_rule`) plus zero `eval()`.
+2. **Why keep `POST /rules/compile` separate from `POST /rules`?**
+   Separating dry-run compilation from persistence lets UIs preview rules, lets automated evaluation scripts grade accuracy without mutating Redis, and keeps writes explicit.
+
+### 5. Known limitations
+- **No authentication/rate-limiting on Brain API**: Anyone who can reach `:8000` can compile/store/delete rules.
+- **No Redis error mapping**: If Redis is down during `POST /rules`, `GET /rules`, or `DELETE /rules/{id}`, FastAPI returns a generic `500`.
+- **Single-attempt key secrecy**: Real providers require setting `LLM_API_KEY` and `LLM_MODEL` explicitly in env vars; live Anthropic/Gemini calls were not run in tests (verified with `FakeProvider` + stub providers only).
+
+
 
 
 

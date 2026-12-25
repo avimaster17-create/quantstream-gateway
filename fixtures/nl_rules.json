@@ -1,0 +1,84 @@
+{
+  "cases": [
+    {
+      "text": "Alert me if any tech stock's volume spikes 300% while the price drops",
+      "expected": {
+        "symbols": ["AAPL", "NVDA", "MSFT", "TSLA"],
+        "when": {
+          "all": [
+            { "field": "volume_change_pct", "op": ">", "value": 300 },
+            { "field": "price_change_pct", "op": "<", "value": 0 }
+          ]
+        }
+      }
+    },
+    {
+      "text": "Alert when AAPL price rises above 200",
+      "expected": {
+        "symbols": ["AAPL"],
+        "when": { "field": "price", "op": ">", "value": 200 }
+      }
+    },
+    {
+      "text": "Alert when NVDA drops below 120",
+      "expected": {
+        "symbols": ["NVDA"],
+        "when": { "field": "price", "op": "<", "value": 120 }
+      }
+    },
+    {
+      "text": "Notify if MSFT price goes above 450",
+      "expected": {
+        "symbols": ["MSFT"],
+        "when": { "field": "price", "op": ">", "value": 450 }
+      }
+    },
+    {
+      "text": "Alert if TSLA volume exceeds 10000",
+      "expected": {
+        "symbols": ["TSLA"],
+        "when": { "field": "volume", "op": ">", "value": 10000 }
+      }
+    },
+    {
+      "text": "Alert when NVDA drops 2% or more",
+      "expected": {
+        "symbols": ["NVDA"],
+        "when": { "field": "price_change_pct", "op": "<=", "value": -2 }
+      }
+    },
+    {
+      "text": "Alert when AAPL rises 3% or more",
+      "expected": {
+        "symbols": ["AAPL"],
+        "when": { "field": "price_change_pct", "op": ">=", "value": 3 }
+      }
+    },
+    {
+      "text": "Alert if any semis stock volume spikes 200%",
+      "expected": {
+        "symbols": ["NVDA"],
+        "when": { "field": "volume_change_pct", "op": ">", "value": 200 }
+      }
+    },
+    {
+      "text": "Alert if mega stocks drop below 150",
+      "expected": {
+        "symbols": ["AAPL", "MSFT"],
+        "when": { "field": "price", "op": "<", "value": 150 }
+      }
+    },
+    {
+      "text": "Alert if ev stock volume spikes 250% while the price drops",
+      "expected": {
+        "symbols": ["TSLA"],
+        "when": {
+          "all": [
+            { "field": "volume_change_pct", "op": ">", "value": 250 },
+            { "field": "price_change_pct", "op": "<", "value": 0 }
+          ]
+        }
+      }
+    }
+  ]
+}
