@@ -472,6 +472,43 @@ Suppose 100 WebSocket clients connect and alerts arrive at `20 KB/s`:
 - **No per-IP rate limiting**: One abusive host could still open up to `MAX_CONNECTIONS` connections (mitigate at Caddy/firewall/Cloudflare edge).
 - **HTTP request parser handles one request per connection**: Always responds with `Connection: close` (no HTTP keep-alive pipelining).
 
+## Checkpoint 4C: Load Tests & Real Benchmark
+
+### 1. What was built
+We added `loadtest/tick-blaster.js` (multi-socket NDJSON ramp), `loadtest/ws-fanout.js` (`k6` WebSocket fan-out), `loadtest/brain-compile.js` (`k6` HTTP compile with `FakeProvider`), and `loadtest/e2e-latency.js` (raw RFC 6455 probe measuring tick-to-alert `p50`/`p95`/`p99`).
+Running real stress sweeps on Apple M5 (`10` cores, `16 GB` RAM) caught a genuine bug where `MAX_TICK_LINE_BYTES` discarded valid multi-line TCP chunks before `split('\n')`.
+We located a clean latency knee between `36,900` and `48,374 ticks/s`, where `p95` jumped from `8ms` to `389ms` (3-run median).
+We applied one optimization (`redis.pipeline()` per TCP `'data'` chunk in `server.js`) and recorded every before/after result honestly in `docs/BENCHMARKS.md`.
+
+### 2. Worked example: how `p95` is computed from 20 real probe samples
+Using our `50,000/s` BEFORE run 3 sorted latencies (20 samples):
+- Nearest-rank formula from `engine/metrics.js`: `idx = Math.ceil((p / 100) * n) - 1`.
+- For `n = 20`:
+  - `p50`: `ceil(0.50 * 20) - 1 = 9` (10th value) → `242 ms`.
+  - `p95`: `ceil(0.95 * 20) - 1 = 18` (19th value) → `389 ms`.
+  - `p99`: `ceil(0.99 * 20) - 1 = 19` (20th value) → `408 ms`.
+- That explains why `p95` jumped `48×` between `37k/s` (`8ms`) and `48k/s` (`389ms`): queues grow non-linearly once arrival rate approaches service rate (Little's Law).
+
+### 3. What breaks if I remove or change X?
+1. **What if I measure latency without a warm-up phase?**
+   Cold JIT compilation, initial TCP/TLS handshakes, and empty connection pools skew the first few samples, making `p95`/`p99` reflect startup noise instead of steady-state performance.
+2. **What if I report only a single run instead of 3 runs + median?**
+   One macOS background job or GC pause can turn a `5ms` run into `80ms`; repeating 3 times and taking the median filters out transient jitter.
+3. **What if I trust `achievedTicksPerSec` without checking `GET /metrics` `tickLinesInvalid`?**
+   In our first `120k/s` test, `tick-blaster.js` happily printed `109,800/s` sent while `server.js` silently rejected `3,053` multi-line chunks! Always verify receiver-side counters alongside sender stats.
+
+### 4. Interview questions & model answers
+1. **Why did `redis.pipeline()` only reduce `50k/s` `p95` by `14.7%` and leave `60k/s` unchanged?**
+   Amdahl's Law: batching ingestion removed overhead on the producer side, but the dominant ceiling above `50k/s` is the single-threaded Engine calling `await redis.xack()` one entry at a time. The right next step is batching `XACK` per `XREADGROUP` batch or scaling Engine consumers horizontally.
+2. **What is a "latency knee" and why does it matter for capacity planning?**
+   The knee is the throughput where latency shifts sharply from flat/low (`8ms` at `37k/s`) to steep queueing growth (`389ms` at `48k/s`). Production systems should operate comfortably below the knee (e.g., 50–70%) to absorb bursts without triggering timeouts.
+
+### 5. Known limitations
+- **No Docker CPU limits / `docker stats`**: Docker CLI is not installed on this Mac; benchmarks ran natively over loopback.
+- **k6 WS publisher overhead**: The `node -e` timestamp inside the bash publisher loop added ~`10ms` to `alert_delivery_ms`.
+- **Fake LLM only**: Real Anthropic/Gemini latency is orders of magnitude higher than the `1.42ms` FastAPI + validator time measured here.
+
+
 
 
 

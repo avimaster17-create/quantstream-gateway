@@ -383,21 +383,31 @@ function createTickServer(redis, metrics = gatewayMetrics) {
 
         socket.on('data', (chunk) => {
             lineBuffer += chunk.toString('utf8');
-            if (lineBuffer.length > MAX_TICK_LINE_BYTES) {
-                // Drop runaway unterminated lines before memory grows unbounded.
-                metrics.tickLinesInvalid += 1;
-                lineBuffer = '';
-                console.warn(`Dropped oversized tick line (>${MAX_TICK_LINE_BYTES} bytes)`);
-                return;
-            }
             const lines = lineBuffer.split('\n');
             // Keep the incomplete tail for the next 'data' event (empty string if chunk ended with '\n').
             lineBuffer = lines.pop();
+
+            // Check the incomplete tail AFTER splitting so a valid multi-line TCP chunk is never dropped.
+            if (lineBuffer.length > MAX_TICK_LINE_BYTES) {
+                metrics.tickLinesInvalid += 1;
+                lineBuffer = '';
+                console.warn(`Dropped oversized tick line (>${MAX_TICK_LINE_BYTES} bytes)`);
+            }
+
+            const usePipeline = typeof redis.pipeline === 'function';
+            const pipe = usePipeline ? redis.pipeline() : null;
+            let queued = 0;
 
             for (const line of lines) {
                 const trimmed = line.trim();
                 if (!trimmed) continue;
                 metrics.tickLinesReceived += 1;
+
+                if (trimmed.length > MAX_TICK_LINE_BYTES) {
+                    metrics.tickLinesInvalid += 1;
+                    console.warn(`Dropped oversized tick line (>${MAX_TICK_LINE_BYTES} bytes)`);
+                    continue;
+                }
 
                 let tick;
                 try {
@@ -415,16 +425,36 @@ function createTickServer(redis, metrics = gatewayMetrics) {
                 }
 
                 // Store flat fields in the stream so consumers can read fields without JSON-parsing.
-                redis.xadd(
-                    'market:ticks',
-                    'MAXLEN', '~', '50000',
-                    '*',
-                    'symbol', tick.symbol,
-                    'price', String(tick.price),
-                    'volume', String(tick.volume),
-                    'ts', String(tick.ts)
-                ).catch((err) => {
-                    console.warn('Failed to write tick to Redis:', err.message);
+                if (pipe) {
+                    pipe.xadd(
+                        'market:ticks',
+                        'MAXLEN', '~', '50000',
+                        '*',
+                        'symbol', tick.symbol,
+                        'price', String(tick.price),
+                        'volume', String(tick.volume),
+                        'ts', String(tick.ts)
+                    );
+                    queued += 1;
+                } else {
+                    redis.xadd(
+                        'market:ticks',
+                        'MAXLEN', '~', '50000',
+                        '*',
+                        'symbol', tick.symbol,
+                        'price', String(tick.price),
+                        'volume', String(tick.volume),
+                        'ts', String(tick.ts)
+                    ).catch((err) => {
+                        console.warn('Failed to write tick to Redis:', err.message);
+                    });
+                }
+            }
+
+            if (pipe && queued > 0) {
+                // Flush the chunk's ticks in one Redis pipeline to cut per-tick round-trip overhead.
+                pipe.exec().catch((err) => {
+                    console.warn('Failed to write tick batch to Redis:', err.message);
                 });
             }
         });
