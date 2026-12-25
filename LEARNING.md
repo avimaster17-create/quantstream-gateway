@@ -744,6 +744,27 @@ Free-tier Gemini APIs enforce tight requests-per-minute limits. Running `40` cas
 ### 4. Known limitations
 - **`GEMINI_API_KEY` is unset locally**, so `latest_report.json` currently holds the `FakeProvider` pipeline test (`PIPELINE TEST, NOT MODEL QUALITY`).
 
+## Checkpoint 6C: Mutation Lab & Positive Control
+
+### 1. What was built
+We added `evals/run_mutations.py` testing `4` deliberately broken providers (`operator-flip`, `always-approve`, `wrong-symbol-field-drop`, `always-reject`) plus a **positive control oracle** returning exact expected ASTs.
+It writes `evals/mutation_report.json` (git-ignored) and embeds it into `evals/latest_report.json` so the single secured `GET /eval-report` endpoint powers the **Mutation Lab** tab in `dashboard.html`.
+
+### 2. Why an eval you have not tested can silently lie
+If your canonicalizer accidentally dropped `op`, or your behavioral bridge returned `true` on empty arrays, every model would score `100%` forever — and you would never know. Running **both** negative mutants (broken providers must drop sharply) **and** a positive control (the oracle must score `100%`) verifies both ends of the ruler.
+
+### 3. What breaks if I remove or change X?
+1. **What if I omit the positive control oracle?**
+   A bug in `canonical.py` or `eval_bridge.js` could reject valid answers unfairly, making good models look broken.
+2. **What if I test only `operator-flip` and omit `always-approve`?**
+   Your eval would catch math bugs while staying blind to security regressions where prompt injections start getting accepted.
+3. **What if I skip explicit drop thresholds (`delta <= -0.5`)?**
+   A mutant that drops `behavioral_match` from `100%` to `95%` would look suspiciously weak without triggering a clear CI failure.
+
+### 4. Known limitations
+- **5 focused mutants** cover the core failure modes; they don't replace human review of `evals/REVIEW.md`.
+
+
 
 
 

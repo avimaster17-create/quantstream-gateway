@@ -659,6 +659,7 @@
     <button class="tab-btn active" data-tab="live">Live Gateway</button>
     <button class="tab-btn" data-tab="dataset">Dataset</button>
     <button class="tab-btn" data-tab="results">Results</button>
+    <button class="tab-btn" data-tab="mutations">Mutation Lab</button>
   </nav>
 
   <div id="tab-live" class="tab-pane active">
@@ -849,6 +850,23 @@
       </div>
       <div id="resTimelineWrap" style="margin-top:12px;" hidden></div>
       <div id="resByHandWrap" style="margin-top:12px;" hidden></div>
+    </div>
+  </section>
+
+  <!-- Mutation Lab Tab (6C: safe textContent rendering only) -->
+  <section id="tab-mutations" class="tab-pane" aria-label="Mutation Lab">
+    <div class="eval-banner" id="mutBanner">Loading mutation test report…</div>
+    <div class="panel" style="margin-top:14px;">
+      <div class="panel-head">
+        <h2 class="panel-title">Mutation Lab — Testing the Evaluator <span class="tag amber">4 mutants + 1 oracle</span></h2>
+        <span class="muted">An eval you have not tested can silently lie.</span>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Mutant</th><th>What it breaks</th><th>Metric Targeted</th><th>Measured Impact</th><th>Status</th></tr></thead>
+          <tbody id="mutBody"></tbody>
+        </table>
+      </div>
     </div>
   </section>
 </div>
@@ -1368,6 +1386,35 @@
       body.appendChild(tr);
     });
   }
+
+  window.__renderMutations = (report) => {
+    const banner = el('mutBanner');
+    const body = el('mutBody');
+    body.textContent = '';
+    const mut = report && report.mutations;
+    if (!mut || !Array.isArray(mut.results)) {
+      banner.textContent = 'No mutation report found. Run: brain/.venv/bin/python -m evals.run_mutations && brain/.venv/bin/python -m evals.run_eval';
+      return;
+    }
+    banner.textContent = mut.all_passed
+      ? 'ALL MUTATION ASSERTIONS PASSED — the eval harness catches every broken provider and scores the oracle 100%.'
+      : 'MUTATION FAILURE — at least one broken provider slipped past the eval harness!';
+    banner.classList.toggle('ok', Boolean(mut.all_passed));
+
+    mut.results.forEach((r) => {
+      const tr = document.createElement('tr');
+      tr.append(
+        makeCell(r.id, 'mono'),
+        makeCell(r.description),
+        makeCell(r.target_metric, 'mono'),
+        makeCell(r.summary, 'mono')
+      );
+      const tdS = document.createElement('td');
+      tdS.appendChild(pillNode(Boolean(r.passed)));
+      tr.appendChild(tdS);
+      body.appendChild(tr);
+    });
+  };
 
   window.__renderEvalExtensions = (report) => {
     renderResults(report);
