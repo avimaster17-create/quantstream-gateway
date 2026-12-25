@@ -88,3 +88,30 @@ test('alert store rate-limits repeated Postgres error logs during outage', async
     assert.equal(warnings.length, 1);
     await store.close();
 });
+
+test('alert store runs periodic Postgres retention prune when configured', async () => {
+    const queries = [];
+    const fakePool = {
+        query: async (text, values) => {
+            queries.push({ text, values });
+        },
+        end: async () => {},
+    };
+    const store = createAlertStore(fakePool, {
+        batchSize: 10,
+        flushIntervalMs: 60000,
+        maxAlertRows: 500,
+        pruneEveryFlushes: 2,
+    });
+
+    store.enqueue(makeAlert(1));
+    await store.flush();
+    assert.equal(queries.length, 1);
+
+    store.enqueue(makeAlert(2));
+    await store.flush();
+    assert.equal(queries.length, 3);
+    assert.match(queries[2].text, /DELETE FROM alerts/);
+    assert.deepEqual(queries[2].values, [500]);
+    await store.close();
+});

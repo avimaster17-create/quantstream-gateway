@@ -5,6 +5,8 @@ const { Pool } = require('pg');
 const FLUSH_INTERVAL_MS = 100;
 const BATCH_SIZE = 100;
 const MAX_QUEUE_SIZE = 10000;
+const DEFAULT_MAX_ALERT_ROWS = 100000;
+const DEFAULT_PRUNE_EVERY_FLUSHES = 100;
 
 function buildInsertQuery(batch) {
     const values = [];
@@ -33,12 +35,15 @@ function createAlertStore(pool, options = {}) {
     const flushIntervalMs = options.flushIntervalMs || FLUSH_INTERVAL_MS;
     const batchSize = options.batchSize || BATCH_SIZE;
     const maxQueueSize = options.maxQueueSize || MAX_QUEUE_SIZE;
+    const maxAlertRows = options.maxAlertRows ?? DEFAULT_MAX_ALERT_ROWS;
+    const pruneEveryFlushes = options.pruneEveryFlushes || DEFAULT_PRUNE_EVERY_FLUSHES;
     const logErrorIntervalMs = options.logErrorIntervalMs || 5000;
     const warn = options.warn || console.warn;
 
     let queue = [];
     let flushing = false;
     let closed = false;
+    let flushCount = 0;
     let lastErrorLogAt = 0;
     let suppressedErrors = 0;
 
@@ -51,6 +56,19 @@ function createAlertStore(pool, options = {}) {
 
         try {
             await pool.query(query.text, query.values);
+            flushCount += 1;
+            // Cap table growth periodically so disk usage stays bounded on long runs.
+            // Keep prune failure isolated so an already-committed insert batch is never re-inserted.
+            if (maxAlertRows > 0 && flushCount % pruneEveryFlushes === 0) {
+                try {
+                    await pool.query(
+                        'DELETE FROM alerts WHERE id < (SELECT COALESCE(MAX(id), 0) - $1 FROM alerts)',
+                        [maxAlertRows]
+                    );
+                } catch (pruneErr) {
+                    warn(`Postgres alert retention prune failed: ${pruneErr.message}`);
+                }
+            }
         } catch (err) {
             const now = Date.now();
             if (now - lastErrorLogAt >= logErrorIntervalMs) {

@@ -18,6 +18,7 @@ const REDIS_URL = process.env.REDIS_URL || 'redis://localhost:6379';
 const DATABASE_URL = process.env.DATABASE_URL || 'postgres://quantstream:quantstream@localhost:5432/quantstream';
 const ENGINE_GROUP = process.env.ENGINE_GROUP || 'engine';
 const ENGINE_CONSUMER = process.env.ENGINE_CONSUMER || 'engine-1';
+const MAX_ALERT_ROWS = Number(process.env.MAX_ALERT_ROWS) || 100000;
 
 // Converts Redis stream flat array ['symbol', 'AAPL', 'price', '189.42', ...] into a validated tick.
 function parseStreamFields(fields) {
@@ -214,7 +215,7 @@ async function runEngine() {
     });
 
     const pool = createPgPool(DATABASE_URL);
-    const store = createAlertStore(pool);
+    const store = createAlertStore(pool, { maxAlertRows: MAX_ALERT_ROWS });
     const metrics = createMetrics();
 
     const processor = createProcessor({
