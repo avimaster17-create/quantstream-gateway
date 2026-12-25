@@ -723,6 +723,28 @@ Because `server.js` matches exact string `routePath === '/eval-report'` and read
 - **`evals/latest_report.json` not generated yet** (built in Checkpoint 6B `evals/run_eval.py`).
 - **40 cases is intentionally compact** for easy human review and low free-tier Gemini API usage.
 
+## Checkpoint 6B: `run_eval.py`, Gemini Backoff & Results Tab
+
+### 1. What was built
+We updated `GeminiProvider` in `brain/providers.py` to support `GEMINI_API_KEY`/`GEMINI_MODEL`, emit a clear `404` hint pointing to Google AI Studio, and retry HTTP `429` with exponential backoff (`2s`, `4s`, `8s`).
+We added `evals/run_eval.py` computing `semantic_match`, `behavioral_match` (via real `engine/evaluator.js`), and `rejection_correctness` over `evals/dataset.json`, writing compact `evals/latest_report.json` (`< 100 KB`, git-ignored).
+We added a `Results` tab to `dashboard.html` showing summary badges, clickable case rows, side-by-side Expected vs Actual ASTs (highlighting mismatches safely), and plain-English failure reasons.
+
+### 2. Worked example: why `429` needs exponential backoff
+Free-tier Gemini APIs enforce tight requests-per-minute limits. Running `40` cases back-to-back without `--delay-ms 4500` hits `HTTP 429`. Backing off `2s → 4s → 8s` lets the quota window reset cleanly instead of failing the whole eval run halfway through.
+
+### 3. What breaks if I remove or change X?
+1. **What if I omit `--delay-ms` on the Gemini free tier?**
+   You immediately hit `HTTP 429` rate limits and waste partial progress.
+2. **What if `run_eval.py` writes raw full HTTP payloads into `latest_report.json`?**
+   The file could easily exceed the `100 KB` report cap (and `GET /eval-report`'s `200 KB` cap), slowing the dashboard.
+3. **What if `GeminiProvider` didn't give a custom `404` error message?**
+   A retired or mistyped `GEMINI_MODEL` name would surface as a cryptic `HTTPError` instead of telling you to check the model ID in AI Studio.
+
+### 4. Known limitations
+- **`GEMINI_API_KEY` is unset locally**, so `latest_report.json` currently holds the `FakeProvider` pipeline test (`PIPELINE TEST, NOT MODEL QUALITY`).
+
+
 
 
 

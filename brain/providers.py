@@ -217,15 +217,17 @@ class GeminiProvider:
 
     def __init__(self, api_key: str, model: str, timeout_s: float = DEFAULT_TIMEOUT_S, max_tokens: int = DEFAULT_MAX_TOKENS) -> None:
         if not api_key:
-            raise ProviderError("LLM_API_KEY is required for LLM_PROVIDER=gemini")
+            raise ProviderError("GEMINI_API_KEY (or LLM_API_KEY) is required for LLM_PROVIDER=gemini")
         if not model:
-            raise ProviderError("LLM_MODEL is required for LLM_PROVIDER=gemini")
+            raise ProviderError("GEMINI_MODEL (or LLM_MODEL) is required for LLM_PROVIDER=gemini")
         self._api_key = api_key
         self.model = model
         self._timeout_s = timeout_s
         self._max_tokens = max_tokens
 
     async def complete(self, system: str, user: str) -> str:
+        import asyncio
+
         url = f"https://generativelanguage.googleapis.com/v1beta/models/{self.model}:generateContent"
         payload = {
             "systemInstruction": {"parts": [{"text": system}]},
@@ -233,16 +235,29 @@ class GeminiProvider:
             "generationConfig": {"temperature": 0, "maxOutputTokens": self._max_tokens},
         }
         headers = {"x-goog-api-key": self._api_key, "content-type": "application/json"}
-        try:
-            async with httpx.AsyncClient(timeout=self._timeout_s) as client:
-                resp = await client.post(url, headers=headers, json=payload)
+
+        for attempt in range(4):
+            try:
+                async with httpx.AsyncClient(timeout=self._timeout_s) as client:
+                    resp = await client.post(url, headers=headers, json=payload)
+                if resp.status_code == 404:
+                    raise ProviderError(
+                        f'Gemini returned HTTP 404 for model "{self.model}" — check your model id in Google AI Studio.'
+                    )
+                if resp.status_code == 429 and attempt < 3:
+                    await asyncio.sleep(2 ** (attempt + 1))
+                    continue
                 resp.raise_for_status()
                 data = resp.json()
                 return data["candidates"][0]["content"]["parts"][0]["text"]
-        except httpx.TimeoutException as exc:
-            raise ProviderTimeoutError("Gemini request timed out") from exc
-        except (httpx.HTTPError, KeyError, IndexError, ValueError) as exc:
-            raise ProviderError(f"Gemini request failed: {type(exc).__name__}") from exc
+            except httpx.TimeoutException as exc:
+                raise ProviderTimeoutError("Gemini request timed out") from exc
+            except ProviderError:
+                raise
+            except (httpx.HTTPError, KeyError, IndexError, ValueError) as exc:
+                raise ProviderError(f"Gemini request failed: {type(exc).__name__}") from exc
+
+        raise ProviderError("Gemini request failed after HTTP 429 backoff retries")
 
 
 def create_provider() -> LLMProvider:
@@ -255,5 +270,7 @@ def create_provider() -> LLMProvider:
     if provider_name == "anthropic":
         return AnthropicProvider(api_key=api_key, model=model)
     if provider_name == "gemini":
-        return GeminiProvider(api_key=api_key, model=model)
+        gem_key = os.getenv("GEMINI_API_KEY", "").strip() or api_key
+        gem_model = os.getenv("GEMINI_MODEL", "").strip() or model
+        return GeminiProvider(api_key=gem_key, model=gem_model)
     raise ProviderError(f'Unsupported LLM_PROVIDER "{provider_name}"')

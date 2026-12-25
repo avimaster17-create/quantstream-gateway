@@ -658,6 +658,7 @@
   <nav class="tabs" role="tablist" aria-label="Dashboard sections">
     <button class="tab-btn active" data-tab="live">Live Gateway</button>
     <button class="tab-btn" data-tab="dataset">Dataset</button>
+    <button class="tab-btn" data-tab="results">Results</button>
   </nav>
 
   <div id="tab-live" class="tab-pane active">
@@ -818,6 +819,36 @@
           <tbody id="dsTicksBody"></tbody>
         </table>
       </div>
+    </div>
+  </section>
+
+  <!-- Results Tab (6B: safe textContent rendering only) -->
+  <section id="tab-results" class="tab-pane" aria-label="Eval results viewer">
+    <div class="eval-banner" id="resultsBanner">Loading eval report…</div>
+    <div class="kpi-grid" id="resultsKpis"></div>
+    <div class="panel">
+      <div class="panel-head">
+        <h2 class="panel-title">Case Results <span class="tag cyan" id="resultsCount">0</span></h2>
+        <span class="muted">Click any row to compare Expected vs Actual AST side by side</span>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>ID</th><th>Category</th><th>English</th><th>Semantic</th><th>Behavioral</th><th>Rejection</th><th>Reason</th></tr></thead>
+          <tbody id="resultsBody"></tbody>
+        </table>
+      </div>
+    </div>
+    <div class="panel" style="margin-top:14px;" id="resultsDetailPanel" hidden>
+      <div class="panel-head">
+        <h2 class="panel-title" id="resDetailTitle">Case Comparison</h2>
+        <span class="muted" id="resDetailReason"></span>
+      </div>
+      <div class="ast-grid">
+        <div><div class="muted" style="margin-bottom:4px;">Expected AST</div><pre class="ast-box" id="resExpectedAst"></pre></div>
+        <div><div class="muted" style="margin-bottom:4px;">Actual AST</div><pre class="ast-box" id="resActualAst"></pre></div>
+      </div>
+      <div id="resTimelineWrap" style="margin-top:12px;" hidden></div>
+      <div id="resByHandWrap" style="margin-top:12px;" hidden></div>
     </div>
   </section>
 </div>
@@ -1259,6 +1290,89 @@
   el('dsSplitFilter').addEventListener('change', renderDataset);
   el('dsCatFilter').addEventListener('change', renderDataset);
   el('dsSearch').addEventListener('input', renderDataset);
+
+  function fmtPct(v) { return v === null || v === undefined ? 'n/a' : `${(v * 100).toFixed(1)}%`; }
+
+  function pillNode(val) {
+    const sp = document.createElement('span');
+    if (val === null || val === undefined) { sp.className = 'pill na'; sp.textContent = 'n/a'; }
+    else if (val) { sp.className = 'pill pass'; sp.textContent = 'PASS'; }
+    else { sp.className = 'pill fail'; sp.textContent = 'FAIL'; }
+    return sp;
+  }
+
+  function renderResults(report) {
+    const banner = el('resultsBanner');
+    const kpis = el('resultsKpis');
+    const body = el('resultsBody');
+    kpis.textContent = '';
+    body.textContent = '';
+    if (!report || !report.summary) {
+      banner.textContent = 'No eval report found. Run: brain/.venv/bin/python -m evals.run_eval --provider fake --split all';
+      return;
+    }
+    banner.textContent = `${report.mode_label} — ${report.summary.total_cases} cases (repeats=${report.repeats})`;
+    banner.classList.toggle('ok', report.provider && report.provider !== 'fake');
+
+    const s = report.summary;
+    const defs = [
+      ['Semantic Match', fmtPct(s.semantic_match)],
+      ['Behavioral Match', fmtPct(s.behavioral_match)],
+      ['Rejection Correct', fmtPct(s.rejection_correctness)],
+      ['False Reject', fmtPct(s.false_reject_rate)],
+      ['False Accept', fmtPct(s.false_accept_rate)],
+      ['Consistency', fmtPct(s.consistency_rate)],
+    ];
+    defs.forEach(([label, val]) => {
+      const card = document.createElement('div');
+      card.className = 'kpi';
+      const kl = document.createElement('div');
+      kl.className = 'k-label';
+      const lt = document.createElement('span');
+      lt.textContent = label;
+      kl.appendChild(lt);
+      if (typeof window.__makeMetricHintBtn === 'function') kl.appendChild(window.__makeMetricHintBtn(label));
+      const kv = document.createElement('div');
+      kv.className = 'k-val';
+      kv.textContent = val;
+      card.append(kl, kv);
+      kpis.appendChild(card);
+    });
+
+    el('resultsCount').textContent = `${report.cases.length} cases`;
+    report.cases.forEach((c) => {
+      const tr = document.createElement('tr');
+      tr.className = 'clickable';
+      tr.append(
+        makeCell(c.id, 'mono'),
+        makeCell(c.category, 'mono'),
+        makeCell(c.english === '' ? '(empty string)' : c.english)
+      );
+      for (const field of ['semantic_match', 'behavioral_match', 'rejection_correctness']) {
+        const td = document.createElement('td');
+        td.appendChild(pillNode(c[field]));
+        tr.appendChild(td);
+      }
+      tr.appendChild(makeCell(c.reason || '', 'muted'));
+      tr.addEventListener('click', () => {
+        el('resultsDetailPanel').hidden = false;
+        el('resDetailTitle').textContent = `${c.id} — ${c.category}`;
+        el('resDetailReason').textContent = c.reason || '';
+        const expStr = JSON.stringify(c.expected, null, 2);
+        const actStr = c.actual ? JSON.stringify(c.actual, null, 2) : (c.errors && c.errors.length ? `REJECTED:\n${c.errors.join('\n')}` : 'REJECTED');
+        el('resExpectedAst').textContent = expStr;
+        el('resActualAst').textContent = actStr;
+        el('resActualAst').classList.toggle('diff', !c.expect_reject && c.semantic_match === false);
+        if (typeof window.__renderCaseLearning === 'function') window.__renderCaseLearning(c);
+      });
+      body.appendChild(tr);
+    });
+  }
+
+  window.__renderEvalExtensions = (report) => {
+    renderResults(report);
+    if (typeof window.__renderMutations === 'function') window.__renderMutations(report);
+  };
 })();
 </script>
 </body>
