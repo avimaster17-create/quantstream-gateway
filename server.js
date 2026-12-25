@@ -585,7 +585,12 @@ if (require.main === module) {
         clients.clear();
         server.close();
         tickServer.close();
-        await Promise.allSettled([subscriber.quit(), redis.quit()]);
+        // When Redis is unreachable, quit() waits forever in the offline queue; force disconnect after 1s.
+        const closeRedis = (client) => Promise.race([
+            client.quit().catch(() => {}),
+            new Promise((resolve) => setTimeout(() => { client.disconnect(); resolve(); }, 1000)),
+        ]);
+        await Promise.allSettled([closeRedis(subscriber), closeRedis(redis)]);
         process.exit(0);
     };
 

@@ -281,7 +281,10 @@ async function runEngine() {
     metrics.stop();
     clearInterval(reloadTimer);
     await store.close();
-    await redis.quit();
+    await Promise.race([
+        redis.quit().catch(() => {}),
+        new Promise((resolve) => setTimeout(() => { redis.disconnect(); resolve(); }, 1000)),
+    ]);
     console.log('Engine shut down cleanly.');
 }
 
