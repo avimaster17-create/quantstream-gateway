@@ -338,6 +338,44 @@ We added `fixtures/nl_rules.json` (10 English→rule pairs) and `brain/tests/tes
 - **No Redis error mapping**: If Redis is down during `POST /rules`, `GET /rules`, or `DELETE /rules/{id}`, FastAPI returns a generic `500`.
 - **Single-attempt key secrecy**: Real providers require setting `LLM_API_KEY` and `LLM_MODEL` explicitly in env vars; live Anthropic/Gemini calls were not run in tests (verified with `FakeProvider` + stub providers only).
 
+## Checkpoint 3C: Anomaly Detection Worker
+
+### 1. What was built
+We added `brain/anomaly_worker.py`, an independent Python worker consuming `market:ticks` through its own Redis Stream consumer group (`ANOMALY_GROUP=anomaly`).
+Its pure statistics helpers (`compute_zscore`, `create_symbol_state`, `score_tick`) maintain per-symbol `N=100` rolling windows for price returns and volume, guarding against incomplete windows and flat series (`std == 0`).
+When `|z| > ANOMALY_Z_THRESHOLD` (default `4.0`), it publishes a JSON alert with `"type": "anomaly"` to `alerts:triggered` subject to a per-symbol cooldown.
+It drains pending entries on startup, calls `XACK` only after processing succeeds, and exits cleanly on `SIGINT`.
+
+### 2. Worked example: rolling z-score with real numbers
+Suppose `NVDA`'s last 100 volumes alternate `900, 1100, 900, 1100, ...`:
+- **Mean (`μ`)** = `1000`.
+- **Variance** = average of `(900 - 1000)² = 10000` and `(1100 - 1000)² = 10000` → `10000`.
+- **Standard deviation (`σ`)** = `√10000 = 100`.
+- Next tick arrives with `volume = 2000`:
+  - `z = (2000 - 1000) / 100 = 10.0`.
+  - Since `|10.0| > 4.0`, the worker publishes `{"type":"anomaly","symbol":"NVDA","metric":"volume","z_score":10.0,...}` on `alerts:triggered`.
+- Only **after** scoring does `2000` enter the `deque(maxlen=100)` window so the outlier cannot dilute its own z-score.
+
+### 3. What breaks if I remove or change X?
+1. **What if the Node Engine and Python Anomaly Worker shared ONE consumer group (`engine`)?**
+   In a single consumer group, Redis load-balances each tick to *only one* consumer — roughly half the ticks would go to Node (missing anomalies) and half to Python (missing rule alerts)! Using two groups (`engine` and `anomaly`) gives **both** workers every single tick.
+2. **What if I omit the `if std == 0.0: return None` check?**
+   A flat price or constant-volume series produces `0 / 0` (`ZeroDivisionError`), crashing the worker process.
+3. **What if I append the new tick to the window before computing `z`?**
+   An extreme spike shifts the mean toward itself and inflates `std`, masking the exact outlier you want to detect.
+
+### 4. Interview questions & model answers
+1. **Why use z-score on price *returns* instead of raw price?**
+   Raw prices drift over time and aren't stationary — a slow climb from `$100` to `$110` looks like an outlier against yesterday's price. Returns `(p_t - p_{t-1}) / p_{t-1}` measure relative tick-to-tick shocks, making sudden jumps obvious across any price level.
+2. **How do Redis Streams let one tick feed both rule evaluation and ML/stats workers independently?**
+   Every consumer group keeps its own cursor and PEL on the same stream. Creating groups `engine` and `anomaly` on `market:ticks` fans out every tick to both systems while letting each scale horizontally and recover independently.
+
+### 5. Known limitations
+- **Cold-start delay**: No anomaly fires for a symbol until `100` ticks have arrived (returns need `101` ticks).
+- **Non-robust statistics**: Mean and `std` are sensitive to extreme spikes; after one huge spike enters the window, sensitivity drops until it ages out 100 ticks later (in production, consider MAD / modified z-score or EWMA).
+- **No Postgres persistence for anomaly alerts yet**: Anomalies are published to `alerts:triggered` for live WebSocket fan-out only.
+
+
 
 
 
