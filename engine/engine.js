@@ -4,6 +4,7 @@ const Redis = require('ioredis');
 const { validateRule } = require('./rules');
 const { createSymbolState, updateState, evaluate } = require('./evaluator');
 const { createAlertStore, createPgPool } = require('./store');
+const { createMetrics } = require('./metrics');
 
 const STREAM_KEY = 'market:ticks';
 const ALERTS_CHANNEL = 'alerts:triggered';
@@ -130,7 +131,7 @@ async function ensureConsumerGroup(redis, stream, group) {
     }
 }
 
-async function processEntries(redis, group, entries, processor) {
+async function processEntries(redis, group, entries, processor, metrics) {
     for (const [id, fields] of entries) {
         // A trimmed entry may come back with null fields from XAUTOCLAIM; ack so it leaves PEL.
         if (!fields) {
@@ -146,12 +147,13 @@ async function processEntries(redis, group, entries, processor) {
         }
 
         await processor.processTick(tick);
+        if (metrics) metrics.recordTick();
         // Acknowledge ONLY after state update, evaluation, and alert handling succeed.
         await redis.xack(STREAM_KEY, group, id);
     }
 }
 
-async function drainPending(redis, group, consumer, processor) {
+async function drainPending(redis, group, consumer, processor, metrics) {
     let total = 0;
     while (true) {
         const res = await redis.xreadgroup(
@@ -163,7 +165,7 @@ async function drainPending(redis, group, consumer, processor) {
         const entries = res[0][1];
         if (!entries || entries.length === 0) break;
 
-        await processEntries(redis, group, entries, processor);
+        await processEntries(redis, group, entries, processor, metrics);
         total += entries.length;
     }
     if (total > 0) {
@@ -171,7 +173,7 @@ async function drainPending(redis, group, consumer, processor) {
     }
 }
 
-async function reclaimStale(redis, group, consumer, processor) {
+async function reclaimStale(redis, group, consumer, processor, metrics) {
     let cursor = '0-0';
     let total = 0;
 
@@ -185,7 +187,7 @@ async function reclaimStale(redis, group, consumer, processor) {
         cursor = res[0];
         const entries = res[1] || [];
         if (entries.length > 0) {
-            await processEntries(redis, group, entries, processor);
+            await processEntries(redis, group, entries, processor, metrics);
             total += entries.length;
         }
     } while (cursor !== '0-0');
@@ -203,11 +205,13 @@ async function runEngine() {
 
     const pool = createPgPool(DATABASE_URL);
     const store = createAlertStore(pool);
+    const metrics = createMetrics();
 
     const processor = createProcessor({
         onAlert: async (alert) => {
             // Publish first for lowest alert latency; persist asynchronously in batches.
             await redis.publish(ALERTS_CHANNEL, JSON.stringify(alert));
+            metrics.recordAlertLatency(Date.now() - alert.tick_ts);
             store.enqueue(alert);
             console.log(`ALERT [${alert.rule_id}] ${alert.symbol} @ ${alert.price} (vol ${alert.volume})`);
         },
@@ -227,6 +231,7 @@ async function runEngine() {
     await reloadRules();
     console.log(`Engine started (group=${ENGINE_GROUP}, consumer=${ENGINE_CONSUMER}, rules=${processor.getRuleCount()})`);
 
+    metrics.start();
     const reloadTimer = setInterval(reloadRules, RULES_RELOAD_MS);
     let shuttingDown = false;
 
@@ -236,8 +241,8 @@ async function runEngine() {
         console.log('SIGINT received — finishing current batch before exiting...');
     });
 
-    await drainPending(redis, ENGINE_GROUP, ENGINE_CONSUMER, processor);
-    await reclaimStale(redis, ENGINE_GROUP, ENGINE_CONSUMER, processor);
+    await drainPending(redis, ENGINE_GROUP, ENGINE_CONSUMER, processor, metrics);
+    await reclaimStale(redis, ENGINE_GROUP, ENGINE_CONSUMER, processor, metrics);
 
     while (!shuttingDown) {
         try {
@@ -251,7 +256,7 @@ async function runEngine() {
 
             const entries = res[0][1];
             if (entries && entries.length > 0) {
-                await processEntries(redis, ENGINE_GROUP, entries, processor);
+                await processEntries(redis, ENGINE_GROUP, entries, processor, metrics);
             }
         } catch (err) {
             console.warn('Error in XREADGROUP loop:', err.message);
@@ -259,6 +264,7 @@ async function runEngine() {
         }
     }
 
+    metrics.stop();
     clearInterval(reloadTimer);
     await store.close();
     await redis.quit();

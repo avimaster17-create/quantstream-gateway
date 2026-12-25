@@ -235,6 +235,43 @@ In `engine/engine.js`, matching rules call `PUBLISH alerts:triggered` **first** 
 - **No idempotency key on `alerts`**: Because delivery is at-least-once (replays via PEL/`XAUTOCLAIM` or retry after ambiguous DB commit), duplicate rows are possible without a unique `(rule_id, symbol, tick_ts)` constraint.
 - **Single retry order**: `batch.concat(queue)` retries immediately every `100ms` without exponential backoff.
 
+## Checkpoint 2D: Demo, Metrics & README
+
+### 1. What was built
+We added `scripts/seed-rules.js` to validate and seed two example rules (`tech-vol-spike` and `nvda-big-move`) into Redis hash `rules`.
+We added `--spike` mode to `simulator.js`, which every `10s` dips one symbol's price by `1.5%` on `5x` its recent average volume so `tech-vol-spike` triggers reliably.
+We added `engine/metrics.js` to report `ticks/s` processed and `p50`/`p95` tick-to-`PUBLISH` latency every `5s`, wired into `engine/engine.js`.
+We added `README.md` with a Mermaid architecture diagram, step-by-step run order, example rule, and core design decisions.
+
+### 2. Worked example: `--spike` math & `p50`/`p95` latency
+Suppose `AAPL` has a rolling average volume of `1000` and price `190.00`:
+- `--spike` sets `price = 190.00 * 0.985 = 187.15` (`price_change_pct = -1.5% < 0`).
+- `--spike` sets `volume = 1000 * 5 = 5000` (`volume_change_pct = (5000 - 1000) / 1000 * 100 = +400% > 300`).
+- Both conditions match `tech-vol-spike` and fire an alert.
+- In `metrics.js`, suppose 4 alerts had latencies `[2, 3, 4, 25] ms`:
+  - Sorted: `[2, 3, 4, 25]`.
+  - `p50`: `ceil(0.50 * 4) - 1 = 1` → `3.0ms`.
+  - `p95`: `ceil(0.95 * 4) - 1 = 3` → `25.0ms` (catches tail spikes that an average would hide!).
+
+### 3. What breaks if I remove or change X?
+1. **What if I report *average* latency instead of `p50`/`p95`?**
+   If 99 alerts take `2ms` and 1 stalls for `200ms`, the average is only `4ms` — hiding the exact tail latency spike that hurts real-time traders.
+2. **What if `simulator.js --spike` multiplied a single random tick volume instead of the symbol's recent average?**
+   If the previous tick happened to have volume `150`, `5 * 150 = 750` wouldn't even beat a rolling average of `1000`, so the demo rule wouldn't fire reliably.
+3. **What if `scripts/seed-rules.js` skipped `validateRule()` before `HSET`?**
+   A typo in a rule file would sit silently in Redis until the engine polled it and skipped it with a warning. Failing fast at seed time catches contract mistakes immediately.
+
+### 4. Interview questions & model answers
+1. **Why measure latency from `tick.ts` to `redis.publish(...)` instead of only timing `evaluate()`?**
+   Evaluating an in-memory AST takes microseconds, which hides real end-to-end delay. Measuring from `tick.ts` captures TCP ingestion, `XADD`, Redis Stream buffering, `XREADGROUP` wake-up, evaluation, and `PUBLISH`.
+2. **Why does the system use an LLM only to compile rules, never to evaluate ticks?**
+   An LLM call takes hundreds of milliseconds, costs money per call, and can hallucinate. Compiling English into a strictly validated JSON AST once puts a fast, deterministic, zero-`eval` engine on the hot path.
+
+### 5. Known limitations
+- **Clock skew assumption**: `Date.now() - alert.tick_ts` assumes producer and engine share the same clock (true on one host; in distributed systems, use monotonic clocks or synchronized NTP plus per-hop timestamps).
+- **Unbounded latency array per 5s window**: At extreme alert rates, storing every sample in memory for exact sorting should be replaced with a histogram (e.g., HDR histogram).
+
+
 
 
 
