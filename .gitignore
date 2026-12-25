@@ -7,3 +7,6 @@ dump.rdb
 __pycache__/
 *.pyc
 .pytest_cache/
+evals/cache/
+evals/results/*
+!evals/results/.gitkeep

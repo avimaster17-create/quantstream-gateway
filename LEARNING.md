@@ -539,6 +539,41 @@ We updated `README.md` with the CI badge, updated architecture diagram, ports ta
 - **Placeholder CI badge URL**: Replace `OWNER` in the README badge link with your GitHub username/org after pushing.
 - **Single-VM deployment**: High availability (multi-node Redis Sentinel/Cluster, managed Postgres, load-balanced Gateway instances) is outside the scope of this single-host runbook.
 
+## Checkpoint 5A: Golden Eval Dataset & Review Sheet
+
+### 1. What was built
+We created `evals/dataset.jsonl` with `64` cases across simple rules, operators, percentages, groups, compounds, negation, ambiguous wording, unsupported fields, unknown tickers, prompt injections, malformed/oversized inputs, and non-English inputs (including all `10` Phase-3 fixtures).
+We added `evals/scenarios.jsonl` with `4` deterministic tick sequences used later for execution-based behavioral evaluation via the real Node engine.
+Cases are split deterministically by `SHA-256(id) % 100 < 70` into `dev` and held-out `test`.
+`evals/REVIEW.md` lists every case with its exact split and marks ambiguous judgment calls (`reviewed: false` until you approve them).
+
+### 2. Worked numeric example: deterministic hash split
+For case ID `"p3-01"`:
+1. Take `SHA-256("p3-01")`, parse its first 8 hex characters as an integer `h`.
+2. Compute `bucket = h % 100`.
+3. If `bucket < 70` → `dev`, else → `test`.
+Because the split depends **only** on `id` (never row order or `random()`), adding new cases later never shuffles existing cases between `dev` and `test`!
+
+### 3. What breaks if I remove or change X?
+1. **What if I tune my prompt against the `test` split?**
+   You overfit the prompt to your test cases, making your reported score artificially optimistic ("data leakage") and hiding regressions on unseen real user phrasing.
+2. **What if I split randomly each run instead of hashing `id`?**
+   Cases bounce between `dev` and `test`, so comparing run A vs run B becomes meaningless — you wouldn't know if a score change came from the prompt or from an easier random draw.
+3. **What if I accept LLM-generated labels without human review?**
+   Errors in the dataset silently teach you to optimize for wrong behavior (`evals/REVIEW.md` keeps `reviewed: false` until you explicitly verify each case).
+
+### 4. Interview questions & model answers
+1. **Why include adversarial/reject cases alongside happy-path cases in an LLM eval?**
+   A compiler that accepts *everything* scores 100% on valid-case recall while opening the door to prompt injections, unsupported fields, and hallucinated symbols. Reject cases measure precision and safety.
+2. **Why keep a held-out `test` split separate from `dev`?**
+   `dev` is for diagnosing failures and iterating on prompts. Keeping `test` untouched until the end gives an unbiased estimate of generalization to unseen phrasing.
+
+### 5. Known limitations
+- **Small dataset (`64` cases)**: Wide statistical variance — one case flips a score by `~1.6%` overall (and `~10–25%` inside small categories).
+- **Unreviewed initial labels**: Every row starts with `"reviewed": false`; you should inspect and approve `evals/REVIEW.md`.
+- **Non-English expectation**: `i18-01`–`i18-03` assume English-only rejection; flip them if multilingual support becomes a requirement.
+
+
 
 
 
