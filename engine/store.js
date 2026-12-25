@@ -1,0 +1,111 @@
+'use strict';
+
+const { Pool } = require('pg');
+
+const FLUSH_INTERVAL_MS = 100;
+const BATCH_SIZE = 100;
+const MAX_QUEUE_SIZE = 10000;
+
+function buildInsertQuery(batch) {
+    const values = [];
+    const placeholders = batch.map((alert, i) => {
+        const base = i * 6;
+        values.push(
+            alert.rule_id,
+            alert.symbol,
+            alert.price,
+            Math.round(alert.volume),
+            JSON.stringify(alert.matched),
+            new Date(alert.tick_ts)
+        );
+        return `($${base + 1}, $${base + 2}, $${base + 3}, $${base + 4}, $${base + 5}::jsonb, $${base + 6})`;
+    });
+
+    const text = `
+        INSERT INTO alerts (rule_id, symbol, price, volume, matched, tick_ts)
+        VALUES ${placeholders.join(', ')}
+    `;
+    return { text, values };
+}
+
+// Buffers alerts in memory and writes batches to Postgres off the hot evaluation loop.
+function createAlertStore(pool, options = {}) {
+    const flushIntervalMs = options.flushIntervalMs || FLUSH_INTERVAL_MS;
+    const batchSize = options.batchSize || BATCH_SIZE;
+    const maxQueueSize = options.maxQueueSize || MAX_QUEUE_SIZE;
+
+    let queue = [];
+    let flushing = false;
+    let closed = false;
+
+    async function flush() {
+        if (flushing || queue.length === 0) return;
+        flushing = true;
+
+        const batch = queue.splice(0, batchSize);
+        const query = buildInsertQuery(batch);
+
+        try {
+            await pool.query(query.text, query.values);
+        } catch (err) {
+            console.warn(`Postgres alert batch insert failed (${batch.length} rows); will retry:`, err.message);
+            // Put the failed batch back at the front so alerts are retried on the next flush.
+            queue = batch.concat(queue);
+            if (queue.length > maxQueueSize) {
+                const dropped = queue.length - maxQueueSize;
+                queue.splice(0, dropped);
+                console.warn(`Alert retry queue exceeded ${maxQueueSize}; dropped ${dropped} oldest rows`);
+            }
+        } finally {
+            flushing = false;
+        }
+    }
+
+    function enqueue(alert) {
+        if (closed) return;
+        queue.push(alert);
+        if (queue.length >= batchSize) {
+            // Fire-and-forget so the hot tick loop never waits on Postgres I/O.
+            void flush();
+        }
+    }
+
+    const timer = setInterval(() => {
+        void flush();
+    }, flushIntervalMs);
+    timer.unref();
+
+    async function close() {
+        closed = true;
+        clearInterval(timer);
+        if (queue.length > 0 && !flushing) {
+            await flush();
+        }
+        if (typeof pool.end === 'function') {
+            await pool.end();
+        }
+    }
+
+    return {
+        enqueue,
+        flush,
+        close,
+        size: () => queue.length,
+    };
+}
+
+function createPgPool(connectionString) {
+    const pool = new Pool({ connectionString });
+    pool.on('error', (err) => {
+        console.warn('Postgres pool error:', err.message);
+    });
+    return pool;
+}
+
+module.exports = {
+    FLUSH_INTERVAL_MS,
+    BATCH_SIZE,
+    buildInsertQuery,
+    createAlertStore,
+    createPgPool,
+};

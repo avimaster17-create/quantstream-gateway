@@ -3,3 +3,18 @@ services:
     image: redis:7
     ports:
       - "6379:6379"
+
+  postgres:
+    image: postgres:16
+    environment:
+      POSTGRES_USER: quantstream
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-quantstream}
+      POSTGRES_DB: quantstream
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./scripts/init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+
+volumes:
+  pgdata:

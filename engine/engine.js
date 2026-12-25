@@ -3,8 +3,10 @@
 const Redis = require('ioredis');
 const { validateRule } = require('./rules');
 const { createSymbolState, updateState, evaluate } = require('./evaluator');
+const { createAlertStore, createPgPool } = require('./store');
 
 const STREAM_KEY = 'market:ticks';
+const ALERTS_CHANNEL = 'alerts:triggered';
 const RULES_HASH_KEY = 'rules';
 const RULES_RELOAD_MS = 2000;
 const CLAIM_MIN_IDLE_MS = 30000;
@@ -12,6 +14,7 @@ const READ_COUNT = 100;
 const BLOCK_MS = 1000;
 
 const REDIS_URL = process.env.REDIS_URL || 'redis://localhost:6379';
+const DATABASE_URL = process.env.DATABASE_URL || 'postgres://quantstream:quantstream@localhost:5432/quantstream';
 const ENGINE_GROUP = process.env.ENGINE_GROUP || 'engine';
 const ENGINE_CONSUMER = process.env.ENGINE_CONSUMER || 'engine-1';
 
@@ -198,8 +201,14 @@ async function runEngine() {
         console.warn('Engine Redis error:', err.message);
     });
 
+    const pool = createPgPool(DATABASE_URL);
+    const store = createAlertStore(pool);
+
     const processor = createProcessor({
         onAlert: async (alert) => {
+            // Publish first for lowest alert latency; persist asynchronously in batches.
+            await redis.publish(ALERTS_CHANNEL, JSON.stringify(alert));
+            store.enqueue(alert);
             console.log(`ALERT [${alert.rule_id}] ${alert.symbol} @ ${alert.price} (vol ${alert.volume})`);
         },
     });
@@ -251,6 +260,7 @@ async function runEngine() {
     }
 
     clearInterval(reloadTimer);
+    await store.close();
     await redis.quit();
     console.log('Engine shut down cleanly.');
 }

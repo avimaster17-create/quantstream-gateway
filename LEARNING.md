@@ -201,6 +201,41 @@ It polls Redis hash `rules` every `2s`, validates each rule with `validateRule()
 - **No poison-pill dead-letter queue**: Valid-shape ticks that repeatedly throw inside `onAlert` stay pending until fixed (only malformed tick fields are skipped and acked).
 - **Periodic `XAUTOCLAIM` only on startup**: A long-running healthy worker won't automatically reclaim entries from a sibling that dies later until restart.
 
+## Checkpoint 2C: Alerts Out + Postgres Persistence
+
+### 1. What was built
+We added `scripts/init.sql` creating the `alerts` table (`id`, `rule_id`, `symbol`, `price`, `volume`, `matched jsonb`, `tick_ts`, `fired_at`) with descending time indexes on `(symbol, fired_at)` and `(rule_id, fired_at)`.
+We added a `postgres:16` service to `docker-compose.yml` with a named volume `pgdata` and mounted `init.sql`.
+We added `engine/store.js`, a non-blocking queued batch writer that flushes up to `100` rows every `100ms` via a parameterized multi-row `INSERT`.
+In `engine/engine.js`, matching rules call `PUBLISH alerts:triggered` **first** for low latency and then enqueue into Postgres asynchronously, so a DB outage logs and retries instead of stopping alerts.
+
+### 2. Worked example: batching & retry queue
+1. Three alerts fire in `10ms`. Each calls `redis.publish(...)` immediately, then `store.enqueue(alert)` pushes into an in-memory array in `O(1)` without awaiting Postgres.
+2. When `queue.length` hits `100` (or the `100ms` timer ticks), `flush()` splices up to `100` alerts and builds one SQL statement:
+   `INSERT INTO alerts (rule_id, symbol, price, volume, matched, tick_ts) VALUES ($1,$2,$3,$4,$5::jsonb,$6), ($7,$8,...);`
+3. If Postgres is down and `pool.query()` throws, `catch` logs the warning and prepends the failed batch (`queue = batch.concat(queue)`) so the next timer tick retries it — while live WebSocket alerts keep flowing.
+4. A `maxQueueSize` cap (`10000`) drops the oldest rows only if Postgres stays dead for a very long time, protecting the worker from running out of RAM.
+
+### 3. What breaks if I remove or change X?
+1. **What if I `await pool.query(...)` directly inside `onAlert` in the hot tick loop?**
+   Every single alert stalls tick consumption for the full Postgres round-trip (and completely freezes the entire engine if Postgres slows down or goes offline), spiking tail latency and backing up `market:ticks`.
+2. **What if I persist to Postgres *before* calling `PUBLISH alerts:triggered`?**
+   Live dashboard/trading clients pay database write latency before seeing an alert — and miss alerts completely during a Postgres outage even though Redis and WebSocket clients are healthy.
+3. **What if I drop the failed batch instead of requeueing it in `catch`?**
+   A brief 2-second Postgres restart permanently loses every alert fired during that window.
+
+### 4. Interview questions & model answers
+1. **Why index `(symbol, fired_at DESC)` and `(rule_id, fired_at DESC)` instead of indexing only `symbol`?**
+   Dashboard and audit queries almost always ask for the *latest* alerts for a symbol or rule (`WHERE symbol = 'NVDA' ORDER BY fired_at DESC LIMIT 50`). A composite B-tree index in matching order lets Postgres scan backward from the top without sorting the whole table.
+2. **Why use parameterized multi-row `INSERT`s instead of string concatenation or one insert per alert?**
+   Parameterized queries (`$1, $2, ...`) prevent SQL injection cleanly even for untrusted JSON fields (`matched`). Batching 100 rows into one round-trip cuts network overhead and Postgres transaction commits by up to 100×.
+
+### 5. Known limitations
+- **In-memory retry queue**: If the engine process itself is killed (`SIGKILL`) while Postgres is down, queued un-flushed alerts are lost.
+- **No idempotency key on `alerts`**: Because delivery is at-least-once (replays via PEL/`XAUTOCLAIM` or retry after ambiguous DB commit), duplicate rows are possible without a unique `(rule_id, symbol, tick_ts)` constraint.
+- **Single retry order**: `batch.concat(queue)` retries immediately every `100ms` without exponential backoff.
+
+
 
 
 

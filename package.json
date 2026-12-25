@@ -11,6 +11,7 @@
   "license": "ISC",
   "type": "commonjs",
   "dependencies": {
-    "ioredis": "^6.2.0"
+    "ioredis": "^6.2.0",
+    "pg": "^8.23.1"
   }
 }
