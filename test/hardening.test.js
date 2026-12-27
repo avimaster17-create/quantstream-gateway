@@ -120,6 +120,32 @@ test('engine metrics snapshot matches structured observability fields', () => {
     assert.equal(snap.p50Ms, 5);
     assert.equal(snap.p95Ms, 5);
 });
+test('GET /metrics returns started_at and non-negative integer uptime_seconds', () => {
+    const responses = [];
+    const fakeSocket = new EventEmitter();
+    fakeSocket.destroyed = false;
+    fakeSocket.writable = true;
+    fakeSocket.setTimeout = () => {};
+    fakeSocket.write = (data) => { responses.push(String(data)); return true; };
+    fakeSocket.end = (data) => { if (data) responses.push(String(data)); };
+
+    server.emit('connection', fakeSocket);
+    fakeSocket.emit('data', Buffer.from('GET /metrics HTTP/1.1\r\nHost: localhost\r\n\r\n'));
+
+    const rawResponse = responses.join('');
+    const [headers, body] = rawResponse.split('\r\n\r\n');
+    assert.match(headers, /^HTTP\/1\.1 200\b/);
+    assert.ok(body, 'expected response body');
+
+    const data = JSON.parse(body);
+
+    assert.equal(typeof data.started_at, 'string');
+    assert.equal(typeof data.uptime_seconds, 'number');
+    assert.ok(!Number.isNaN(Date.parse(data.started_at)), 'started_at must be a valid date');
+    assert.ok(data.started_at.endsWith('Z'), 'started_at should be UTC ISO-8601');
+    assert.ok(Number.isInteger(data.uptime_seconds), 'uptime_seconds must be an integer');
+    assert.ok(data.uptime_seconds >= 0, 'uptime_seconds must be non-negative');
+});
 
 function upgradeFakeWsSocket() {
     const written = [];

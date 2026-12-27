@@ -82,3 +82,8 @@ brain/.venv/bin/python -m pytest -v
 - **Publish first, batch-persist to Postgres off the hot loop**: Live alerts never wait on database I/O; DB inserts batch every `100ms` or `100` rows with retry on outage.
 - **LLM only compiles, validator is the security boundary**: Untrusted LLM output becomes a strictly validated JSON AST (`depth <= 5`, `leaves <= 20`, server-side symbol universe, zero `eval()`).
 - **Least-privilege networking**: Only port `8080` is exposed by default; internal services stay on the private compose network.
+
+### Gateway Metrics (`GET /metrics`)
+Returns gateway counters (`activeClients`, `activeConnections`, `framesSent`, `bytesSent`, `droppedClients`, `tickLinesReceived`, `tickLinesInvalid`) along with process lifecycle fields:
+- `started_at`: ISO-8601 UTC timestamp recorded once when the gateway process starts.
+- `uptime_seconds`: Whole number of seconds elapsed since process startup (computed per request).
