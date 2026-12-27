@@ -28,6 +28,7 @@ const MAX_DEMO_TEXT_CHARS = 500;
 const DEMO_RATE_LIMIT = Number(process.env.DEMO_RATE_LIMIT) || 10;
 const DEMO_RATE_WINDOW_MS = 60 * 1000;
 const demoRateBuckets = new Map();
+const STARTED_AT = new Date().toISOString();
 
 // Hardening limits (override via env for load testing).
 const MAX_CONNECTIONS = Number(process.env.MAX_CONNECTIONS) || 1000;
@@ -175,6 +176,8 @@ function getMetricsSnapshot() {
         droppedClients: gatewayMetrics.droppedClients,
         tickLinesReceived: gatewayMetrics.tickLinesReceived,
         tickLinesInvalid: gatewayMetrics.tickLinesInvalid,
+        started_at: STARTED_AT, //TICKET-001.
+        uptime_seconds: Math.floor(process.uptime()), //TICKET-001.
     };
 }
 
