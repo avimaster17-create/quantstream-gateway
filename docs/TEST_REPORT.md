@@ -2,6 +2,8 @@
 
 All results below come from real command executions on this machine. Checks that require Docker are marked **NOT RUN** because the `docker` CLI is not installed on this host.
 
+> **CI update:** `docker compose up -d --build`, container healthchecks, live `/health` + `/metrics`, and published-port checks are now verified automatically on every PR in GitHub Actions CI (`docker-build`). `docker stats` under load and `docker kill` drills remain unrun locally.
+
 ## Environment & Preflight (Step 0)
 
 | Item | Value |
