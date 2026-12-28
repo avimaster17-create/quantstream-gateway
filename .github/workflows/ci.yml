@@ -53,15 +53,61 @@ jobs:
   docker-build:
     runs-on: ubuntu-latest
     needs: [node-tests, python-tests]
+    env:
+      POSTGRES_PASSWORD: ci-smoke-test-password
     steps:
       - uses: actions/checkout@v4
       - name: Validate Compose config
-        env:
-          POSTGRES_PASSWORD: ci-validation-placeholder
         run: docker compose config --quiet
-      - name: Build Gateway image
-        run: docker build -f Dockerfile.gateway -t quantstream-gateway:ci .
-      - name: Build Engine image
-        run: docker build -f Dockerfile.engine -t quantstream-engine:ci .
-      - name: Build Brain image
-        run: docker build -f Dockerfile.brain -t quantstream-brain:ci .
+      - name: Build and start Compose stack
+        run: docker compose up -d --build --wait --wait-timeout 120
+      - name: Verify all core services stay running
+        run: |
+          sleep 5
+          docker compose ps --format json | python3 -c '
+          import json, sys
+          raw = sys.stdin.read().strip()
+          rows = json.loads(raw) if raw.startswith("[") else [json.loads(line) for line in raw.splitlines() if line.strip()]
+          by_service = {r.get("Service"): r.get("State", "").lower() for r in rows}
+          expected = ["redis", "postgres", "gateway", "engine", "brain", "anomaly"]
+          restarting = [svc for svc, state in by_service.items() if state == "restarting"]
+          not_running = [svc for svc in expected if by_service.get(svc) != "running"]
+          print("Service states:", by_service)
+          assert not restarting, f"Services restarting: {restarting}"
+          assert not not_running, f"Services not running: {not_running}"
+          '
+      - name: Smoke test gateway /health and /metrics
+        run: |
+          HEALTH_STATUS="$(curl -sS -o /tmp/health.txt -w "%{http_code}" http://127.0.0.1:8080/health)"
+          test "$HEALTH_STATUS" -eq 200
+          cat /tmp/health.txt && echo ""
+          curl -fsS http://127.0.0.1:8080/metrics | python3 -c '
+          import json, sys
+          from datetime import datetime
+          data = json.load(sys.stdin)
+          print("Metrics:", data)
+          started_at = data.get("started_at")
+          uptime = data.get("uptime_seconds")
+          assert isinstance(started_at, str) and started_at.endswith("Z"), f"Invalid started_at: {started_at!r}"
+          datetime.fromisoformat(started_at.replace("Z", "+00:00"))
+          assert isinstance(uptime, int) and not isinstance(uptime, bool) and uptime >= 0, f"Invalid uptime_seconds: {uptime!r}"
+          '
+      - name: Verify least-privilege published ports
+        run: |
+          GW_PORT="$(docker compose port gateway 8080)"
+          echo "gateway:8080 -> ${GW_PORT}"
+          test -n "$GW_PORT"
+          for pair in "gateway 8081" "redis 6379" "postgres 5432" "brain 8000"; do
+            set -- $pair
+            PUB="$(docker compose port "$1" "$2" 2>/dev/null || true)"
+            echo "$1:$2 -> ${PUB:-<internal only>}"
+            test -z "$PUB"
+          done
+      - name: Dump Compose status and logs on failure
+        if: failure()
+        run: |
+          docker compose ps -a
+          docker compose logs --no-color --tail=100
+      - name: Tear down Compose stack
+        if: always()
+        run: docker compose down -v --remove-orphans

@@ -59,6 +59,8 @@ Measured on Apple M5 (10 cores, 16 GB RAM, macOS 26.7.3, native processes over l
 
 *(A real chunk-length bug found at `120k/s` dropped valid multi-line TCP chunks; fixing it reduced `tickLinesInvalid` from `3,053` to `0` across `1.16M` ticks.)*
 
+> This baseline was measured natively over loopback (no Docker CPU/memory limits or WAN latency) using synthetic ticks and `LLM_PROVIDER=fake` (FastAPI + validator overhead only). Containerized Compose startup, healthchecks, and port isolation are verified continuously in `.github/workflows/ci.yml`, while `docker stats` under load is not measured locally.
+
 ## Tests
 
 ```bash
