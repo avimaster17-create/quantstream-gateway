@@ -94,15 +94,19 @@ jobs:
           '
       - name: Verify least-privilege published ports
         run: |
-          GW_PORT="$(docker compose port gateway 8080)"
-          echo "gateway:8080 -> ${GW_PORT}"
-          test -n "$GW_PORT"
-          for pair in "gateway 8081" "redis 6379" "postgres 5432" "brain 8000"; do
-            set -- $pair
-            PUB="$(docker compose port "$1" "$2" 2>/dev/null || true)"
-            echo "$1:$2 -> ${PUB:-<internal only>}"
-            test -z "$PUB"
-          done
+          docker compose ps --format json | python3 -c '
+          import json, sys
+          raw = sys.stdin.read().strip()
+          rows = json.loads(raw) if raw.startswith("[") else [json.loads(line) for line in raw.splitlines() if line.strip()]
+          published = {
+              (r.get("Service"), int(p.get("TargetPort") or 0), int(p.get("PublishedPort") or 0))
+              for r in rows
+              for p in (r.get("Publishers") or [])
+              if int(p.get("PublishedPort") or 0) > 0
+          }
+          print("Published host ports:", published)
+          assert published == {("gateway", 8080, 8080)}, f"Unexpected published ports: {published}"
+          '
       - name: Dump Compose status and logs on failure
         if: failure()
         run: |
