@@ -192,3 +192,14 @@ test('rejects fragmented frames and invalid opcodes with close frame', () => {
     assert.equal(close2.opcode, 0x8);
     assert.equal(close2.payload.readUInt16BE(0), 1002);
 });
+
+test('rejects masked frame with non-zero RSV bit using close code 1002', () => {
+    // Masked frame with RSV3 bit set (0x91 = FIN=1, RSV3=1, opcode=0x1), empty payload.
+    const rsvFrame = Buffer.from([0x91, 0x80, 0x00, 0x00, 0x00, 0x00]);
+    const client = upgradeFakeWsSocket();
+    client.sock.emit('data', rsvFrame);
+    assert.equal(client.isEnded(), true);
+    const closeFrame = decodeFrame(client.written[client.written.length - 1]);
+    assert.equal(closeFrame.opcode, 0x8);
+    assert.equal(closeFrame.payload.readUInt16BE(0), 1002);
+});

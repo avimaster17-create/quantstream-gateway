@@ -333,6 +333,7 @@ const server = net.createServer((socket) => {
                     frame = decodeFrame(frameBuffer, MAX_FRAME_BYTES);
                 } catch (err) {
                     const code = err instanceof RangeError ? 1009 : 1002;
+                    clients.delete(socket);
                     socket.end(encodeClose(code, 'Invalid or oversized frame'));
                     return;
                 }

@@ -127,3 +127,55 @@ test('encodes pong and close control frames', () => {
     assert.equal(close.payload.readUInt16BE(0), 1002);
     assert.equal(close.payload.subarray(2).toString('utf8'), 'Unmasked frame');
 });
+
+function assertProtocolError(raw, label) {
+    assert.throws(
+        () => decodeFrame(raw),
+        (err) => err instanceof Error && !(err instanceof RangeError),
+        label
+    );
+}
+
+test('rejects non-zero RSV1, RSV2, and RSV3 bits (RFC 6455 §5.2)', () => {
+    assertProtocolError(Buffer.from([0xc1, 0x00]), 'RSV1 set');
+    assertProtocolError(Buffer.from([0xa1, 0x00]), 'RSV2 set');
+    assertProtocolError(Buffer.from([0x91, 0x00]), 'RSV3 set');
+});
+
+test('rejects reserved non-control and control opcodes (RFC 6455 §5.2)', () => {
+    assertProtocolError(Buffer.from([0x83, 0x00]), 'reserved non-control opcode 0x3');
+    assertProtocolError(Buffer.from([0x8b, 0x00]), 'reserved control opcode 0xb');
+});
+
+test('rejects fragmented and oversized control frames (RFC 6455 §5.5)', () => {
+    assertProtocolError(Buffer.from([0x09, 0x00]), 'fragmented PING control frame');
+
+    assertProtocolError(Buffer.from([0x89, 0x7e]), 'PING with 7-bit length 126 (truncated 2-byte header)');
+
+    const oversizedPingHeader = Buffer.from([0x89, 0x7e, 0x00, 0x7e]);
+    const oversizedPing = Buffer.concat([oversizedPingHeader, Buffer.alloc(126, 0x41)]);
+    assertProtocolError(oversizedPing, 'PING with 126-byte payload');
+});
+
+test('rejects non-minimal 16-bit and 64-bit payload length encodings (RFC 6455 §5.2)', () => {
+    const nonMin16 = Buffer.from([0x81, 126, 0x00, 0x05, 0x48, 0x65, 0x6c, 0x6c, 0x6f]);
+    assertProtocolError(nonMin16, 'non-minimal 16-bit length encoding for 5 bytes');
+
+    const nonMin64Header = Buffer.from([0x81, 127, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x2c]);
+    const nonMin64 = Buffer.concat([nonMin64Header, Buffer.alloc(300, 0x41)]);
+    assertProtocolError(nonMin64, 'non-minimal 64-bit length encoding for 300 bytes');
+});
+
+test('rejects 1-byte CLOSE payload and allows 0-byte and 2-byte CLOSE payloads (RFC 6455 §5.5.1)', () => {
+    assertProtocolError(Buffer.from([0x88, 0x01, 0x03]), '1-byte CLOSE payload');
+
+    const emptyClose = decodeFrame(Buffer.from([0x88, 0x00]));
+    assert.ok(emptyClose);
+    assert.equal(emptyClose.opcode, OPCODE_CLOSE);
+    assert.equal(emptyClose.payload.length, 0);
+
+    const twoByteClose = decodeFrame(Buffer.from([0x88, 0x02, 0x03, 0xe8]));
+    assert.ok(twoByteClose);
+    assert.equal(twoByteClose.opcode, OPCODE_CLOSE);
+    assert.equal(twoByteClose.payload.readUInt16BE(0), 1000);
+});
