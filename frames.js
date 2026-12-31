@@ -13,18 +13,44 @@ function decodeFrame(buffer, maxPayloadBytes = Infinity) {
     const firstByte = buffer[0];
     const secondByte = buffer[1];
 
+    // RFC 6455 §5.2: RSV1-RSV3 must be 0 when no extensions are negotiated.
+    if ((firstByte & 0x70) !== 0) {
+        throw new Error('Reserved WebSocket bits must be 0');
+    }
+
     const fin = (firstByte & 0x80) !== 0;
     const opcode = firstByte & 0x0f;
     const masked = (secondByte & 0x80) !== 0;
     let payloadLength = secondByte & 0x7f;
 
+    // RFC 6455 §5.2: reject reserved non-control (0x3-0x7) and control (0xB-0xF) opcodes.
+    if ((opcode >= 0x3 && opcode <= 0x7) || opcode >= 0xb) {
+        throw new Error(`Reserved WebSocket opcode: 0x${opcode.toString(16)}`);
+    }
+
+    // RFC 6455 §5.5: control frames must not be fragmented and must have payload <= 125 bytes.
+    // Checked before extended-length branches so even a truncated 2-byte header fails immediately.
+    if ((opcode & 0x8) !== 0) {
+        if (!fin) {
+            throw new Error('Control frame must not be fragmented');
+        }
+        if (payloadLength >= 126) {
+            throw new Error('Control frame payload length must not exceed 125 bytes');
+        }
+    }
+
+    const lengthCode = payloadLength;
     let offset = 2;
 
-    if (payloadLength === 126) {
+    if (lengthCode === 126) {
         if (buffer.length < offset + 2) return null;
         payloadLength = buffer.readUInt16BE(offset);
+        // RFC 6455 §5.2: lengths < 126 must use the 7-bit encoding.
+        if (payloadLength < 126) {
+            throw new Error('Non-minimal 16-bit WebSocket payload length encoding');
+        }
         offset += 2;
-    } else if (payloadLength === 127) {
+    } else if (lengthCode === 127) {
         if (buffer.length < offset + 8) return null;
         const bigLength = buffer.readBigUInt64BE(offset);
         // JS numbers lose integer precision past 2^53 - 1, and Buffers cannot hold that much anyway.
@@ -32,7 +58,16 @@ function decodeFrame(buffer, maxPayloadBytes = Infinity) {
             throw new RangeError('WebSocket frame payload exceeds safe integer size');
         }
         payloadLength = Number(bigLength);
+        // RFC 6455 §5.2: lengths < 65536 must use the 7-bit or 16-bit encoding.
+        if (payloadLength < 65536) {
+            throw new Error('Non-minimal 64-bit WebSocket payload length encoding');
+        }
         offset += 8;
+    }
+
+    // RFC 6455 §5.5.1: a CLOSE payload carries either 0 bytes or a 2-byte status code (+ optional reason).
+    if (opcode === OPCODE_CLOSE && payloadLength === 1) {
+        throw new Error('CLOSE frame payload must not be 1 byte');
     }
 
     if (payloadLength > maxPayloadBytes) {
